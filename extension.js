@@ -8,6 +8,7 @@ const fsx = require('./lib/fsx')
 const claude = require('./lib/claude')
 const envBridge = require('./lib/env')
 const usageLib = require('./lib/usage')
+const remoteAccess = require('./lib/remote-access')
 const profilesLib = require('./lib/profiles')
 const liveLib = require('./lib/live')
 const secretsLib = require('./lib/secrets')
@@ -35,7 +36,8 @@ const healthLib = require('./lib/health')
 const requestsLib = require('./lib/requests')
 const cardsLib = require('./lib/cards')
 const updatesLib = require('./lib/updates')
-const awaydeskLib = require('./lib/awaydesk')
+const remoteLib = require('./lib/remoteaccess')
+const remoteContract = require('./lib/remote-contract')
 const activityLib = require('./lib/activity')
 
 const DEFAULT_NAME = store.DEFAULT_NAME
@@ -71,6 +73,10 @@ function logAct(entry, opts) {
 
 function logFlush() {
   try { if (activityLib.flush(root())) logChanged() } catch (e) { log('activity log: ' + (e && e.message)) }
+}
+
+function logFlushAtClose() {
+  try { activityLib.flush(root(), activityLib.EXIT_WAIT_MS) } catch (e) { log('activity log: ' + (e && e.message)) }
 }
 
 function logActUpdate(key, patch) {
@@ -3244,7 +3250,7 @@ async function handleRequest(req, here) {
     const state = openElsewhere ? 'needs-reopen' : r.state
     const fb = fallbackAccount(id)
     const to = fb.folder ? fb.label + ' (its folder\'s account)' : fb.label
-    notify('info', 'Unpinned ' + chat + ' from your phone.' + (r.waiting ? ' It moves to ' + fb.label + ' when this reply finishes.' : ''))
+    notify('info', 'Unpinned ' + chat + ' from another device.' + (r.waiting ? ' It moves to ' + fb.label + ' when this reply finishes.' : ''))
     const text = state === 'needs-reopen' ? unpinUnsureText(chat, to)
       : r.waiting ? chat + ' is unpinned. It moves to ' + to + ' when its current reply finishes.'
         : r.reopened ? chat + ' is unpinned and reopened on ' + to + '.'
@@ -3261,7 +3267,7 @@ async function handleRequest(req, here) {
   const r = await applyChatPin(id, name, title, { reopen: here, quiet: true, safe: true })
   if (!r.ok) return { ok: false, state: 'failed', text: 'Claude Code\'s "Claude Process Wrapper" setting couldn\'t be set (it may be set to another program), so nothing was pinned.' }
   if (openElsewhere && r.state === 'pinned') r.state = 'needs-reopen'
-  notify('info', 'Pinned ' + chat + ' to ' + label + ' from your phone.' + (r.state === 'waiting' ? ' It moves when this reply finishes.' : ''))
+  notify('info', 'Pinned ' + chat + ' to ' + label + ' from another device.' + (r.state === 'waiting' ? ' It moves when this reply finishes.' : ''))
   const text = {
     pinned: chat + ' is pinned to ' + label + '. It moves to ' + label + ' the next time it opens.',
     waiting: chat + ' is pinned to ' + label + '. It moves when its current reply finishes.',
@@ -3799,7 +3805,7 @@ function pageHtml(webview, layout) {
     jsUri: String(webview.asWebviewUri(vscode.Uri.file(path.join(mediaDir(), 'accounts.js')))),
     fontUri: cd ? String(webview.asWebviewUri(vscode.Uri.file(path.join(cd, 'codicon.ttf')))) : null,
     logoUri: String(webview.asWebviewUri(vscode.Uri.file(path.join(mediaDir(), 'icon.png')))),
-    awaydeskUri: String(webview.asWebviewUri(vscode.Uri.file(path.join(mediaDir(), 'awaydesk.jpg')))),
+    awaydeskUri: String(webview.asWebviewUri(vscode.Uri.file(path.join(mediaDir(), 'awaydesk.svg')))),
     layout,
   })
 }
@@ -3893,7 +3899,7 @@ function pageState() {
     checklist: checklistState(),
     update: updateNotice,
     whatsNew: whatsNewState(),
-    phone: phoneState(),
+    remote: remoteState(),
   }
 }
 
@@ -4020,42 +4026,88 @@ async function updateChoice(choice) {
   }
 }
 
-let phoneChecking = false
-let phoneRequest = null
-let phonePlatform = null
-let phoneAppName = null
-const phoneMemory = {}
+let remotePlatform = null
+let remoteWindowName = undefined
+let remoteCtl = null
+let remoteOpenPending = null
+let remoteOpenAt = null
+let remoteClock = null
+const remoteReadyPages = new Set()
+const REMOTE_OPENED_KEY = 'claudeswitcher.remoteOpenedOnInstall'
+const REMOTE_OPEN_REASONS = Object.freeze(['installed', 'command'])
+const REMOTE_OPEN_GAP = 5000
+const REMOTE_OPEN_KEEP = 5 * 60000
+const remoteNow = () => (remoteClock ? remoteClock() : Date.now())
+const REMOTE_PAGE_TYPES = new Set(Object.keys(remoteLib.PAGE))
 
-function awaydeskInstalled() {
-  try { return !!(vscode.extensions && vscode.extensions.getExtension(awaydeskLib.EXTENSION_ID)) } catch { return false }
-}
-function phoneStore() { try { return awaydeskLib.storeFor(phoneAppName || vscode.env.appName) } catch { return 'openvsx' } }
-
-function phoneState() {
-  let listed = false
-  try { listed = checkUpdatesOn() && awaydeskLib.savedListed(root(), phoneStore()) } catch { listed = false }
-  return { mode: awaydeskLib.modeFor({ installed: awaydeskInstalled(), platform: phonePlatform || process.platform, listed }), checking: phoneChecking }
-}
-
-async function phoneOpened() {
-  if (phoneChecking || awaydeskInstalled() || (phonePlatform || process.platform) !== 'win32' || !checkUpdatesOn()) return
-  phoneChecking = true
-  postState()
-  try {
-    await awaydeskLib.check(root(), phoneStore(), true, { request: phoneRequest || undefined, log, memory: phoneMemory })
-  } catch (e) { log('Awaydesk store check: ' + (e && e.message)) } finally { phoneChecking = false }
-  postState()
-}
-
-async function phoneAction() {
-  const mode = phoneState().mode
-  try {
-    if (mode === 'connect') await vscode.commands.executeCommand(awaydeskLib.PAIR_COMMAND)
-    else if (mode === 'get') await vscode.commands.executeCommand(awaydeskLib.OPEN_COMMAND, awaydeskLib.EXTENSION_ID)
-  } catch (e) {
-    log('phone: ' + (e && e.message))
-    notify('warn', mode === 'connect' ? 'Awaydesk could not start connecting a phone.' : 'The Extensions view could not open Awaydesk.')
+function remote() {
+  if (!remoteCtl) {
+    remoteCtl = remoteLib.create({
+      platform: () => remotePlatform || process.platform,
+      remoteName: () => (remoteWindowName !== undefined ? remoteWindowName : vscode.env && vscode.env.remoteName),
+      getExtension: (id) => (vscode.extensions && vscode.extensions.getExtension ? vscode.extensions.getExtension(id) : undefined),
+      onDidChange: (fn) => (vscode.extensions && vscode.extensions.onDidChange ? vscode.extensions.onDidChange(fn) : { dispose() {} }),
+      execute: (id, ...args) => vscode.commands.executeCommand(id, ...args),
+      version: version || require('./package.json').version,
+      push: (s) => postRemote(s),
+      log,
+    })
   }
+  return remoteCtl
+}
+
+function remoteState() {
+  try { return remote().state() } catch (e) { log('remote access: ' + (e && e.message)); return null }
+}
+
+function postRemote(state, open) {
+  const msg = { type: 'remote', remote: state }
+  if (open) msg.open = open
+  for (const w of pageWebviews()) w.postMessage(msg).then(() => {}, () => {})
+}
+
+function deliverRemoteOpen() {
+  if (!remoteOpenPending) return
+  if (remoteNow() - remoteOpenPending.at > REMOTE_OPEN_KEEP) { remoteOpenPending = null; return }
+  const w = welcomeState()
+  if (w && w.kind === 'install') return
+  const ready = (panel && panel.visible && remoteReadyPages.has('tab')) || (view && view.visible && remoteReadyPages.has('sidebar'))
+  if (!ready) return
+  const reason = remoteOpenPending.reason
+  remoteOpenPending = null
+  postRemote(remoteState(), reason)
+}
+
+async function remoteOpenRequest(req) {
+  const reason = req && typeof req.reason === 'string' && /^[a-z][A-Za-z]{0,39}$/.test(req.reason) ? req.reason : null
+  if (!reason) return remoteContract.failure(remoteContract.ERRORS.badRequest, 'open carries a reason.')
+  const no = { v: remoteContract.CONTRACT, opened: false }
+  if (!REMOTE_OPEN_REASONS.includes(reason)) return no
+  const t = remoteNow()
+  if (remoteOpenPending && t - remoteOpenPending.at <= REMOTE_OPEN_KEEP) return no
+  if (remoteCtl && remoteCtl.popupOpen()) return no
+  if (remoteOpenAt !== null && t - remoteOpenAt < REMOTE_OPEN_GAP) return no
+  const gs = extContext && extContext.globalState
+  if (reason === 'installed') {
+    if (gs && gs.get(REMOTE_OPENED_KEY)) return no
+    if (gs) await gs.update(REMOTE_OPENED_KEY, true)
+  }
+  remoteOpenAt = t
+  remoteOpenPending = { reason, at: t }
+  await openAccounts()
+  deliverRemoteOpen()
+  return { v: remoteContract.CONTRACT, opened: true }
+}
+
+function remotePageGone(from, disposed) {
+  if (disposed) remoteReadyPages.delete(from)
+  if (!remoteCtl) return
+  const done = disposed ? remoteCtl.close(from) : remoteCtl.hide(from)
+  done.catch((e) => log('remote access: ' + (e && e.message)))
+}
+
+function remotePageShown(from) {
+  if (remoteCtl) remoteCtl.show(from).catch((e) => log('remote access: ' + (e && e.message)))
 }
 
 function changelog() {
@@ -4250,7 +4302,14 @@ function endNote(id, label) {
 }
 
 const PAGE_ACTIONS = {
-  ready: () => { postState(); postAsks() },
+  ready: (m, from) => {
+    if (from) remoteReadyPages.add(from)
+    const looked = remote().ready(from)
+    postState()
+    postAsks()
+    deliverRemoteOpen()
+    return looked
+  },
   logOpen: () => {
     logOpenInPage = true
     try { activityLib.markSeen(root()) } catch (e) { log('activity log: ' + (e && e.message)) }
@@ -4309,12 +4368,11 @@ const PAGE_ACTIONS = {
   },
   learnMore: () => { vscode.env.openExternal(vscode.Uri.parse(PRESERVED_THINKING_URL)) },
   updateChoice: (m) => updateChoice(m.choice),
-  phoneOpen: () => phoneOpened(),
-  phoneAction: () => phoneAction(),
+  ...Object.fromEntries([...REMOTE_PAGE_TYPES].map((t) => [t, (m, from) => remote().page(m, from)])),
   whatsNewChoice: (m) => whatsNewChoice(m.choice),
   welcomeDone: () => {
     if (version) { try { updatesLib.seenWhatsNew(root(), version) } catch {  } }
-    if (extContext && extContext.globalState && version) extContext.globalState.update(SEEN_KEY, version).then(() => postState(), () => {})
+    if (extContext && extContext.globalState && version) extContext.globalState.update(SEEN_KEY, version).then(() => { postState(); deliverRemoteOpen() }, () => {})
   },
   setting: (m) => { setPref(m.key, m.value).then(() => postState(), () => {}) },
   add: () => addAccount(),
@@ -4375,19 +4433,19 @@ const PAGE_ACTIONS = {
   openSidebar: () => openAccountsSidebar(),
 }
 
-async function onPageMessage(msg) {
+async function onPageMessage(msg, from) {
   if (!msg || typeof msg.type !== 'string' || !Object.prototype.hasOwnProperty.call(PAGE_ACTIONS, msg.type)) return
   for (const k of ['name', 'label', 'icon', 'color', 'folder']) {
     if (msg[k] !== undefined && typeof msg[k] !== 'string') return
   }
   if (msg.name !== undefined && !store.validName(msg.name)) return
   try {
-    await PAGE_ACTIONS[msg.type](msg)
+    await PAGE_ACTIONS[msg.type](msg, from === 'tab' || from === 'sidebar' ? from : undefined)
   } catch (e) {
     log('page action ' + msg.type + ' failed: ' + (e && e.stack))
     notify('error', 'Claude Accounts: ' + (e && e.message))
   } finally {
-    if (msg.type !== 'ready') postState()
+    if (msg.type !== 'ready' && !REMOTE_PAGE_TYPES.has(msg.type)) postState()
   }
 }
 
@@ -4409,14 +4467,15 @@ function setUpAccountsTab(p) {
     dark: vscode.Uri.file(path.join(mediaDir(), 'tab-dark.svg')),
   }
   panel.webview.html = pageHtml(panel.webview, 'tab')
-  panel.webview.onDidReceiveMessage(onPageMessage)
+  panel.webview.onDidReceiveMessage((m) => onPageMessage(m, 'tab'))
   let wasVisible = true
   panel.onDidChangeViewState(() => {
     const shown = !!(panel && panel.visible)
-    if (shown && !wasVisible) postState()
+    if (shown && !wasVisible) { postState(); remotePageShown('tab') }
+    if (!shown && wasVisible) remotePageGone('tab', false)
     wasVisible = shown
   })
-  p.onDidDispose(() => { if (panel === p) panel = null; cancelAsksIfNoPage() })
+  p.onDidDispose(() => { if (panel === p) { panel = null; remotePageGone('tab', true) } cancelAsksIfNoPage() })
 }
 
 async function openAccountsSidebar() {
@@ -4435,9 +4494,11 @@ const viewProvider = {
     view = webviewView
     webviewView.webview.options = webviewOptions()
     webviewView.webview.html = pageHtml(webviewView.webview, 'sidebar')
-    webviewView.webview.onDidReceiveMessage(onPageMessage)
-    webviewView.onDidChangeVisibility(() => { if (view && view.visible) postState() })
-    webviewView.onDidDispose(() => { if (view === webviewView) view = null; cancelAsksIfNoPage() })
+    webviewView.webview.onDidReceiveMessage((m) => onPageMessage(m, 'sidebar'))
+    webviewView.onDidChangeVisibility(() => {
+      if (view && view.visible) { postState(); remotePageShown('sidebar') } else if (view === webviewView) remotePageGone('sidebar', false)
+    })
+    webviewView.onDidDispose(() => { if (view === webviewView) { view = null; remotePageGone('sidebar', true) } cancelAsksIfNoPage() })
   },
 }
 
@@ -4482,6 +4543,11 @@ function activate(context) {
 
   output = vscode.window.createOutputChannel('Switcher for Claude Code')
   context.subscriptions.push(output)
+  remoteAccess.register(vscode, context, {
+    side: 'switcher',
+    version: version || require('./package.json').version,
+    ops: { changed: (req) => remote().changed(req), open: (req) => remoteOpenRequest(req) },
+  })
   if (pinState) {
     log('folder pin: ' + JSON.stringify({ source: pinState.source, name: pinState.name, ready: pinState.ready,
       problem: pinState.problem, error: pinState.error }))
@@ -4659,10 +4725,16 @@ function stopLoginWatchers() {
 }
 
 function deactivate() {
+  logFlushAtClose()
   if (usageTimer) clearInterval(usageTimer)
   try { requestsLib.unbeat(root()) } catch {  }
   stopLoginWatchers()
   try { signinLib.cancelAll() } catch {  }
+  if (remoteCtl) {
+    const ctl = remoteCtl
+    remoteCtl = null
+    return ctl.dispose().catch(() => {})
+  }
 }
 
 module.exports = {
@@ -4676,9 +4748,17 @@ module.exports = {
     setUpdateRequest: (fn) => { updateRequest = fn || null },
     setExtensionsList: (file) => { extensionsListOverride = file || null },
     clearUpdateMemory: () => { delete updateMemory.askedAt },
-    setPhoneRequest: (fn) => { phoneRequest = fn || null },
-    setPhonePlatform: (platform, appName) => { phonePlatform = platform || null; phoneAppName = appName || null },
-    clearPhoneMemory: () => { for (const k of Object.keys(phoneMemory)) delete phoneMemory[k] },
+    setRemotePlatform: (platform) => { remotePlatform = platform || null },
+    setRemoteWindow: (name) => { remoteWindowName = name === undefined ? undefined : name },
+    remote: () => remote(),
+    remoteOpenRequest,
+    resetRemote: () => { remoteCtl = null; remoteOpenPending = null; remoteOpenAt = null; remoteReadyPages.clear() },
+    freshRemoteOpen: (openedOnInstall) => {
+      remoteOpenAt = null
+      remoteOpenPending = null
+      if (extContext && extContext.globalState) return extContext.globalState.update(REMOTE_OPENED_KEY, openedOnInstall ? true : undefined)
+    },
+    setRemoteClock: (fn) => { remoteClock = fn || null },
     updateTick, refreshUpdateNotice, updateChoice, whatsNewChoice, updateNoticeNow: () => updateNotice,
     setLoginAuto: (on) => { loginAuto = !!on },
     dropSigninDir,

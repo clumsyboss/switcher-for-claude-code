@@ -193,8 +193,8 @@ async function main() {
   const bs = String.fromCharCode(92)
   const upload = ['C:', 'Users', 'John Smith', '.claude-hub', 'uploads', '0a1b2c3d-1111-2222-3333-444455556666', 'IMG_2041.png'].join(bs)
   const filesNote = 'Attached from the phone (saved on this PC):\n- ' + upload
-  check('a photo sent without words reads "a photo from your phone", never the note or a part of the path',
-    (activity.phoneIn(sent(filesNote + '\n\n(' + typed('Awaydesk') + ')')) || {}).words === 'a photo from your phone')
+  check('a photo sent without words reads "a photo from another device", never the note or a part of the path',
+    (activity.phoneIn(sent(filesNote + '\n\n(' + typed('Awaydesk') + ')')) || {}).words === 'a photo from another device')
   check('a photo with words keeps the words alone', (activity.phoneIn(sent('Look at this\n\n' + filesNote + '\n\n(' + typed('Awaydesk') + ')')) || {}).words === 'Look at this')
 
   fs.rmSync(ROOT, { recursive: true, force: true })

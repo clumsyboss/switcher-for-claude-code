@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- **Remote access: use your chats from your phone, tablet or laptop.** A new orange **Remote access** button sits left of **+ Add account**. Its pop-up does everything: what Remote access is, setting it up, the code to scan, your devices, turning it off and disabling it. The work is done by **Awaydesk**, a separate extension that the Switcher fetches from your editor's store when you press **Get started**; installing Awaydesk from the store brings the Switcher with it. Nothing to install on the other device: your chats open in its browser, encrypted from end to end. Windows first; on macOS and Linux the button is a quiet icon that says it is coming later.
+- **Your devices in one place.** Each connected phone, tablet or laptop is listed as what it is, with **Remove**. The Remote access switch turns it off without removing anyone. **Reset address** removes every device. **Disable Awaydesk** removes every device, turns Remote access off, stops Awaydesk and stops it starting with Windows, and keeps this PC's certificate so turning it on again is quick; a box in its confirmation, unticked at first, also deletes this PC's record on the Awaydesk (beta) service.
+- **A tour for new installs.** Ten steps walk through the main features. With fewer than two accounts of your own it shows four example accounts, clearly marked, and saves nothing; your own page comes back the moment the tour ends.
+- Also: the header has two lines. **Remote access** and **+ Add account** sit on the first; Update usage, Activity log and Settings sit under them as icons. On a narrow page the buttons read **Remote** and **Account**, and on a very narrow one they show only their icons.
+- Also: the phone button of 1.5.4 and its once-a-day look at the store are gone; the Remote access button replaces them.
+
 ## 1.5.4
 
 - **Activity log: every switch and why, and what happened while you were away.** A new log button on the Accounts page lists every account switch with its reason, the chats that hit a limit, what auto-continue did about them, and messages sent from your phone. Come back after 30 minutes or more away from the editor and a short **While you were away** note tells you what happened. The log stays on this PC and keeps 30 days (at most 2,000 entries). It can be cleared from its menu.

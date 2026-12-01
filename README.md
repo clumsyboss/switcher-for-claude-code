@@ -10,15 +10,30 @@ its limit, and pin a folder or a single chat to its own account.
 
 ## What's new
 
+**1.6.0**
+
+- **Remote access: use your chats from your phone, tablet or laptop.** A new
+  orange **Remote access** button sits left of **Add account**. One pop-up sets
+  it up and lists your devices. The work is done by **Awaydesk**, a separate
+  extension that the Switcher fetches for you. See [Remote access](#remote-access).
+- **Your devices in one place,** each with **Remove**, and **Disable Awaydesk**
+  to switch everything off.
+- **A tour for new installs,** ten steps, with example accounts while you have
+  fewer than two of your own.
+- **A tidier header:** Remote access and Add account on the first line, your
+  tools under them as icons.
+- The 1.5.4 phone button is gone; the Remote access button replaces it.
+
 **1.5.4**
 
 - **An activity log.** Every account switch and why, the chats that hit a limit,
-  what auto-continue did, and messages sent from your phone. After you have been
+  what auto-continue did, and messages sent from another device. After you have been
   away for 30 minutes or more, a **While you were away** note says what happened.
   See [The activity log](#the-activity-log).
 - **Open chat.** An entry about a chat has a button that opens it in the editor.
 - **Clearer team plan names:** Team Pro and Team Standard.
-- **A phone button,** Coming soon, beside the settings gear.
+- **A phone button,** Coming soon, beside the settings gear. Version 1.6.0
+  replaces it with the Remote access button.
 - Every notice has its buttons under its text, and the sign-in reminder on an
   account card sits at the bottom of the card with the usage notes.
 
@@ -40,17 +55,13 @@ its limit, and pin a folder or a single chat to its own account.
 
 Earlier versions: see the [Changelog](CHANGELOG.md).
 
-Coming soon: use your chats from your phone with Awaydesk.
+Use your chats from a phone, tablet or laptop with Remote access and Awaydesk, an independent tool not made by or affiliated with Anthropic: see [Remote access](#remote-access).
 
 ## Visuals
 
-**Add an account, switch in one click, and keep chats going at 80%:**
-
-![Adding an account, switching accounts with the organization heads-up, and setting auto-continue to switch at 80% of the limit](docs/visuals/walkthrough.gif)
-
 **See every switch and why, and what happened while you were away:**
 
-![The activity log with a While you were away card at the top, then every switch, stopped chat and phone message, newest first](docs/visuals/activity-log.png)
+![The activity log with a While you were away card at the top, then every switch, stopped chat and message from another device, newest first](docs/visuals/activity-log.png)
 
 ## Enjoying it?
 
@@ -96,41 +107,84 @@ itself, so the Switcher tells you when a newer version is out:
 After an update, the Accounts page says once what's new in that version, with **See all
 changes** for the full changelog.
 
-### The phone button
+## Remote access
 
-Next to the settings gear is a phone button. Its pop-up says what phone access
-gives you (see your chats and answer Claude from your phone) and has one action,
-which depends on **Awaydesk**, a separate extension that does the phone's work:
+Use your chats from your phone, tablet or laptop: see your chats, answer Claude
+and switch accounts from anywhere, at home, at the office or on mobile data.
+Nothing to install on the other device. Scan a code or open a link, and your
+chats open in its browser. Everything is encrypted from end to end, all the way
+from your device to this PC.
 
-- **Awaydesk is installed:** **Connect a phone** starts its connecting.
-- **Not installed, on Windows, and Awaydesk is in this editor's extension
-  store:** **Get Awaydesk** opens it in the Extensions view.
-- **Not in the store yet:** a quiet **Coming soon** note.
-- **macOS and Linux:** "Coming to Mac and Linux later." Awaydesk is Windows
-  first.
+![The header with the orange Remote access button, left of Add account](docs/visuals/remote-access-header.png)
 
-To know whether the store has it, the Switcher asks the store, only when you
-open the pop-up and at most once a day for the whole PC:
+The orange **Remote access** button sits left of **Add account** on the Accounts
+page. On a narrow page it reads **Remote**. A small mark on its icon shows the
+state: being set up, on, off, or needs you.
 
-- **What it asks, and of whom.** Whether an extension with the public id
-  `clumsyboss.awaydesk` exists. VS Code and VS Code Insiders ask the VS Code
-  Marketplace (`marketplace.visualstudio.com`); Cursor, Windsurf, VSCodium and
-  other editors ask Open VSX (`open-vsx.org`). The answer is kept in
-  `~/.claude-switcher/awaydesk.json`.
-- **What it sends.** Nothing about you: no account, no email, no id, only the
-  extension's public id and the ordinary request with the name
-  `switcher-for-claude-code`. Like any website you visit, the store sees your
-  internet address and the time.
-- **Turning it off.** With **Check for Updates** off, nothing is asked and the
-  pop-up says Coming soon.
+Remote access is done by **Awaydesk**, a second extension from the same author.
+The Switcher fetches it for you; you do not have to look for it. Awaydesk runs in
+the background and has no screen of its own: everything about Remote access is in
+this one pop-up.
+
+**The first press**
+
+1. **Welcome** says what Remote access gives you. Choose **Get started**.
+2. **Getting ready**: when Awaydesk is not installed yet, the Switcher installs it
+   through your editor's own Extensions store. Your editor may ask whether you
+   trust the publisher.
+3. **What Remote access is**: a short text on what stays on your PC, what our
+   servers see and fair use, with **Read the full details** for the long form.
+   Tick the box and choose **Continue**. Then this PC is set up and gets its
+   certificate. You can close the pop-up; it carries on by itself.
+4. **Connect a device**: scan the code with the camera of your phone or tablet,
+   or on a laptop open the link. The code works once.
+5. **Device connected**, and a moment later **Your devices**.
+
+**Afterwards**, the same button opens **Your devices**: the Remote access switch,
+each device with **Remove**, and **Connect another device**. At the bottom:
+**What is this?**, **Reset address** (every device is removed and has to connect
+again) and **Disable Awaydesk**.
+
+![Your devices: the Remote access switch, an iPhone and a Windows laptop with Remove, Connect another device, What is this?, Reset address and Disable Awaydesk](docs/visuals/remote-access-devices.png)
+
+**Disable Awaydesk** removes every device, turns Remote access off, stops
+Awaydesk and stops it starting with Windows. This PC keeps its certificate, so
+turning it on again later is quick. A box in the confirmation, unticked at first,
+also deletes this PC's record on the Awaydesk (beta) service; setting up again then
+counts as a new PC and may have to wait until tomorrow.
+
+**If something needs you**, the pop-up says what and what to do, for example when
+the Awaydesk (beta) service can't be reached (this PC keeps trying) or when it has no slot
+for this PC today (this PC tries again by itself).
+
+**Good to know**
+
+- **Windows first.** On macOS and Linux the button is a small quiet icon that
+  says "Coming to Mac and Linux later."
+- **The Switcher itself sends nothing to our servers.** Awaydesk does the
+  connecting, and installing it goes through your editor's own Extensions store.
+  What it sends and what our servers can see is on Awaydesk's privacy page,
+  [`PRIVACY.md` in Awaydesk's public repository](https://github.com/clumsyboss/awaydesk/blob/main/PRIVACY.md).
+- **The tour:** a new install's ten-step tour has a stop for the Remote access
+  button.
+- **Uninstalling:** uninstall Awaydesk first. VS Code does not remove the Switcher
+  while Awaydesk needs it.
+- Remote access is not the same as **Remote Control** on each account card, which
+  is Claude's own feature. See
+  [Remote Control and Artifacts per account](#remote-control-and-artifacts-per-account).
+
+*Awaydesk is independent too: not made by, affiliated with or endorsed by
+Anthropic. It uses your own Claude subscription on your own PC, and your use of
+Claude stays under Anthropic's terms.*
 
 ## About this project
 
 *Unofficial: a community project, not made by or affiliated with Anthropic.
 Claude and Claude Code are Anthropic's trademarks.*
 
-Everything stays on your machine. No server, no telemetry, no account data
-leaves the machine.
+The Switcher keeps everything on your machine. No server of its own, no
+telemetry, no account data leaves the machine. [Remote access](#remote-access),
+if you set it up, is done by Awaydesk, a separate extension.
 
 Works on **Windows, macOS and Linux**. Saved logins are encrypted at rest using
 whatever credential store the platform provides. See
@@ -199,10 +253,10 @@ exact days (see [Logins](#logins-main-and-pinning)).
 |---|---|
 | Switch account | **Switch** on its card |
 | Find, filter or sort accounts, or see them as a list | The tools line above the cards |
-| See what the Switcher did, and why | The **log** button (a clock) between **Add account** and the gear, or **⚙ → Activity log** |
-| Use my chats from my phone | The **phone** button beside the gear (see [The phone button](#the-phone-button)) |
+| See what the Switcher did, and why | The **log** button (a clock), one of the icons under **Add account**, or **⚙ → Activity log** |
+| Use my chats from a phone, tablet or laptop | The orange **Remote access** button (see [Remote access](#remote-access)) |
 | Add an account | **Add account** (the sign-in happens on the page) |
-| Refresh everyone's figures | **Update usage** |
+| Refresh everyone's figures | **Update usage**, the first icon under **Add account** |
 | Start an account's 5-hour window now, without switching to it | **▶** on its card |
 | Always start an account's next 5-hour window as soon as one ends | **⋯ → Keep alive** |
 | Choose what happens when a chat hits its limit | **Auto-continue After Limits**, below the folder pins |
@@ -246,16 +300,16 @@ dot on the button means there are entries you have not looked at.
 - **What it lists,** newest first, grouped by day: every account switch (who asked
   for it and the reason), chats that stopped at a limit, what auto-continue did
   about them (waited, switched, told the chat to carry on, and how that turned
-  out), early switches, keep alive, messages sent to a chat from your phone, and
+  out), early switches, keep alive, messages sent to a chat from another device, and
   a login change made by something outside the Switcher.
-- **Filters:** Everything, Automatic only, Switches, Chats and From your phone.
+- **Filters:** Everything, Automatic only, Switches, Chats and From another device.
 - **Open chat** on an entry about a chat opens that chat in the editor.
 - **How long it keeps entries:** 30 days, and at most 2,000 entries.
 - **Where it stays:** on this PC only, in `~/.claude-switcher/activity.json`.
   Nothing is sent anywhere.
 - **What is left out:** email addresses, tokens and keys, and file paths are
-  removed from every entry. Chat titles are kept, and for a message from your
-  phone, its first 80 characters.
+  removed from every entry. Chat titles are kept, and for a message from
+  another device, its first 80 characters.
 - **Clearing it:** the log's menu has **Clear the log**.
 
 ### While you were away
@@ -263,7 +317,7 @@ dot on the button means there are entries you have not looked at.
 If no editor window has been in front for 30 minutes or more, or you close the
 editor and open it again after that long, the Switcher tells you, once, what
 happened meanwhile: chats that stopped, what auto-continue did, early switches,
-messages from your phone and login changes. It shows on the Accounts page if that
+messages from another device and login changes. It shows on the Accounts page if that
 is open, and otherwise as one editor notice, with **See the full log** and
 **Dismiss**. Nothing is said when only small things happened, such as keep alive.
 The time you were last away is kept in `~/.claude-switcher/away.json`.
@@ -801,7 +855,6 @@ passphrase separately from the file.
   updates.json                      the last update check (time, latest version, its notes), Later, and the last "what's new" shown
   activity.json                     the activity log: 30 days, at most 2,000 entries, nothing secret
   away.json                         when an editor window was last in front, and what you were already told
-  awaydesk.json                     the last look for Awaydesk in the editor's extension store (time and answer, per store)
 ```
 
 `registry.json` is plain JSON and safe to edit by hand; the extension watches it
@@ -990,7 +1043,7 @@ installing one replaces the other, so you can never end up with two status bars
 fighting over the same account store.
 
 ```powershell
-npm test              # about 1,700 tests, no network, no touching your real ~/.claude
+npm test              # about 2,850 tests, no network, no touching your real ~/.claude
 npm run stage         # build both editions into dist/ without packaging
 npm run package       # both .vsix files into dist/
 npm run package:main  # just the release

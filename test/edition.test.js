@@ -38,7 +38,7 @@ for (const id of ['openAccounts', 'globalSwitch', 'globalAdd', 'pinFolder', 'pin
   check(id + ' ships in the release', edition.includes(edition.MAIN, id))
 }
 check('the hidden ones are still registered, for clicks and buttons',
-  ['switchTo', 'refreshUsage', 'relogin', 'openAccountsTab'].every((id) => edition.includes(edition.MAIN, id)))
+  ['switchTo', 'refreshUsage', 'relogin', 'openAccountsTab', 'remoteAccess'].every((id) => edition.includes(edition.MAIN, id)))
 
 console.log('\n-- what the clean-up removed is gone from both --')
 for (const id of ['usePerWindowAccounts', 'useMachineWideAccount', 'openWindowAs', 'newTerminalAs', 'newChatAs',

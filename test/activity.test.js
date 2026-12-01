@@ -71,6 +71,54 @@ async function main() {
     check('the file is still whole', (() => { try { JSON.parse(fs.readFileSync(act.filePath(R), 'utf8')); return true } catch { return false } })())
   }
 
+  console.log('\n-- a program that ends with entries held writes them first (a window closing) --')
+  {
+    const locks = require('../lib/locks.js')
+    const lib = JSON.stringify(path.join(__dirname, '..', 'lib', 'activity.js'))
+    const run = (R) => {
+      const kid = cp.spawn(process.execPath, ['-e',
+        'const a = require(' + lib + ');' +
+        'const ids = []; for (let i = 0; i < 5; i++) ids.push(a.record(' + JSON.stringify(R) + ', { kind: "lastday", accountLabel: "Closing" + i }, { key: "closing:" + i }));' +
+        'process.stdout.write(ids.every((x) => x === null) ? "held" : "written"); process.stdin.resume()'],
+      { stdio: ['pipe', 'pipe', 'pipe'] })
+      let out = ''
+      let err = ''
+      kid.stdout.on('data', (d) => { out += d })
+      kid.stderr.on('data', (d) => { err += d })
+      const said = new Promise((res) => kid.stdout.on('data', () => { if (out) res(out) }))
+      const exited = new Promise((res) => kid.on('exit', () => res({ out, err })))
+      return { kid, said, exited }
+    }
+    const holdLock = (R) => {
+      const f = locks.lockPath(R, 'activity')
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      fs.writeFileSync(f, JSON.stringify({ pid: process.pid, token: 'x', at: Date.now() }))
+      return f
+    }
+    const R = fresh()
+    const lockFile = holdLock(R)
+    const p = run(R)
+    const said = await p.said
+    fs.rmSync(lockFile, { force: true })
+    p.kid.stdin.end()
+    const r = await p.exited
+    const got = act.list(R, { limit: 50 }).entries.filter((e) => e.kind === 'lastday')
+    check('with the lock busy the entries were held, not written', said === 'held', said + ' ' + r.err.slice(0, 200))
+    check('when the program ends, they are written before it goes: none lost', got.length === 5, got.length + ' ' + r.err.slice(0, 200))
+    check('each once, ids all different, the file whole', new Set(got.map((e) => e.accountLabel)).size === 5 && new Set(got.map((e) => e.id)).size === 5 &&
+      (() => { try { JSON.parse(fs.readFileSync(act.filePath(R), 'utf8')); return true } catch { return false } })())
+    const R2 = fresh()
+    const lockFile2 = holdLock(R2)
+    const p2 = run(R2)
+    await p2.said
+    const t0 = Date.now()
+    p2.kid.stdin.end()
+    await p2.exited
+    const took = Date.now() - t0
+    check('with the lock still busy, ending waits at most about a second, then gives up', took < 2500 && !fs.existsSync(act.filePath(R2)), took + ' ms')
+    fs.rmSync(lockFile2, { force: true })
+  }
+
   console.log('\n-- a switch noticed from outside, and the switch itself --')
   {
     const R = fresh()
@@ -235,7 +283,7 @@ async function main() {
     const kept = act.awayEntries(list)
     check('keep alive, "has room again" and a change noticed from outside are left out of the summary', kept.length === 4 && !kept.some((x) => x.kind === 'keepalive' || x.kind === 'roomagain' || x.by === 'seen'))
     const text = act.awayText(kept, T - 3 * H, T, clock)
-    check('the rest is said in one paragraph, with the span', /^While you were away \(3 h\): /.test(text) && /1 chat stopped at limits/.test(text) && /Auto-continue switched to B and continued 1 chat/.test(text) && /3 messages came from your phone/.test(text), text)
+    check('the rest is said in one paragraph, with the span', /^While you were away \(3 h\): /.test(text) && /1 chat stopped at limits/.test(text) && /Auto-continue switched to B and continued 1 chat/.test(text) && /3 messages came from another device/.test(text), text)
     check('and says nothing of the small things', !/Keep alive|room again|outside/.test(text), text)
     check('only small things happening means nothing is worth saying', act.awayLines(act.awayEntries([list[0], list[1], list[2]]), clock).length === 0 && act.awayText(act.awayEntries([list[0]]), T - H, T, clock) === '')
     const needy = act.awayLines([e('continue', { chat: 'Tidy the invoices script', how: 'reset', accountLabel: 'A', outcome: 'replied' })], clock)
@@ -363,15 +411,15 @@ async function main() {
     const line = (user, name) => '- ' + ['C:', 'Users', user, '.claude-hub', 'uploads', id, name].join(B)
     const note = (user, name) => act.FILES_HEAD + '\n' + line(user, name)
     const words = (body) => (act.phoneIn({ type: 'user', isMeta: true, uuid: 'u', timestamp: new Date().toISOString(), origin: { kind: 'peer', name: 'Awaydesk', body } }) || {}).words
-    check('a photo with no words reads "a photo from your phone", whoever the Windows user is', ['jsmith', 'John Smith'].every((u) => words(note(u, 'IMG_2041.png') + '\n\n' + mark) === 'a photo from your phone'))
-    check('a file that is not a picture reads "a file from your phone"', words(note('jsmith', 'report.pdf') + '\n\n' + mark) === 'a file from your phone')
+    check('a photo with no words reads "a photo from another device", whoever the Windows user is', ['jsmith', 'John Smith'].every((u) => words(note(u, 'IMG_2041.png') + '\n\n' + mark) === 'a photo from another device'))
+    check('a file that is not a picture reads "a file from another device"', words(note('jsmith', 'report.pdf') + '\n\n' + mark) === 'a file from another device')
     check('with words, the words alone are kept, with nothing of the note or the path', ['jsmith', 'John Smith'].every((u) => words('See this\n\n' + note(u, 'IMG_1.jpg') + '\n\n' + mark) === 'See this'))
     check('several pictures and no words are still "a photo"; a picture and a file are "a file"',
-      words(note('a', 'x.png') + '\n' + line('a', 'y.jpg') + '\n\n' + mark) === 'a photo from your phone' && words(note('a', 'x.png') + '\n' + line('a', 'y.zip') + '\n\n' + mark) === 'a file from your phone')
-    check('words that only mention attachments are left as they are', words('Attached from the phone (saved on this PC): see below\n\n' + mark) !== 'a photo from your phone')
+      words(note('a', 'x.png') + '\n' + line('a', 'y.jpg') + '\n\n' + mark) === 'a photo from another device' && words(note('a', 'x.png') + '\n' + line('a', 'y.zip') + '\n\n' + mark) === 'a file from another device')
+    check('words that only mention attachments are left as they are', words('Attached from the phone (saved on this PC): see below\n\n' + mark) !== 'a photo from another device')
     const R = fresh()
-    act.recordPhone(R, { chatId: 'c1', chat: 'Fix', at: T, key: 'p1', words: 'a photo from your phone' })
-    check('and it reaches the log in those words', act.list(R).entries[0].preview === 'a photo from your phone')
+    act.recordPhone(R, { chatId: 'c1', chat: 'Fix', at: T, key: 'p1', words: 'a photo from another device' })
+    check('and it reaches the log in those words', act.list(R).entries[0].preview === 'a photo from another device')
   }
 
   console.log('\n-- smaller fixes (1.5.4 fix round) --')

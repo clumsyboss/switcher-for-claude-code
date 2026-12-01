@@ -23,7 +23,8 @@
   const app = document.getElementById('app')
   fitWidth()
   window.addEventListener('resize', fitWidth)
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { fitWidth(); fitWhens(); fitLogFilter() }).observe(document.documentElement)
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => { fitWidth(); fitHead(); fitWhens(); fitLogFilter() }).observe(document.documentElement)
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => fitHead()).catch(() => {})
 
   let state = null
   let lastJson = ''
@@ -35,6 +36,8 @@
   let acEditing = false
   const find = { q: '', sort: 'order', filter: 'all', searchOpen: false }
   const collapsed = new Set()
+  let swapping = false
+  let ex = null
 
   const PREF_DEFAULTS = { tint: true, context: false, cardToggles: true, statusLoginDays: true,
     statusUsage: true, trackAll: true, listView: false, groupByOrg: false, accountsView: 'tab', confirmOrgSwitch: true, askSecondLogin: true, compact: false, validity: true }
@@ -102,7 +105,6 @@
     'plant-team': '<path d="M6 21v-6M12 21V9M18 21v-6"/><circle cx="6" cy="13" r="2"/><circle cx="12" cy="7" r="2.5"/><circle cx="18" cy="13" r="2"/>',
     zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/>',
     history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
-    phone: '<rect width="12" height="20" x="6" y="2" rx="2"/><path d="M11 18h2"/>',
     back: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
     signin: '<path d="M5.5 7A9 9 0 1 1 5.5 17"/><path d="M2 12h14"/><path d="m12 8 4 4-4 4"/>',
     'sort-order': '<path d="M10 6h11M10 12h11M10 18h11"/><path d="M4 10h2"/><path d="M4 6h1v4"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>',
@@ -113,6 +115,9 @@
     fold: '<path d="M4 12h16"/><path d="M12 3v6"/><path d="m9 6 3 3 3-3"/><path d="M12 21v-6"/><path d="m9 18 3-3 3 3"/>',
     unfold: '<path d="M4 12h16"/><path d="M12 9V3"/><path d="m9 6 3-3 3 3"/><path d="M12 15v6"/><path d="m9 18 3 3 3-3"/>',
     phone: '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>',
+    tablet: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M12 18h.01"/>',
+    laptop: '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>',
+    devices: '<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-4"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>',
     lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
   }
@@ -207,6 +212,26 @@
       if (wraps()) f.classList.add('foot-icon')
     })
   }
+  function fitHead() {
+    const line = app.querySelector('.toolbar > .tb-main')
+    if (!line) return
+    const bar = line.parentElement
+    bar.classList.remove('fit-short', 'fit-icon')
+    const over = () => line.scrollWidth > line.clientWidth + 0.5
+    if (over()) bar.classList.add('fit-short')
+    if (over()) bar.classList.add('fit-icon')
+    const top = bar.closest('.top')
+    const text = top && top.querySelector('.top-text')
+    bar.style.marginBottom = ''
+    if (top) top.classList.remove('side')
+    if (!text || Math.abs(bar.getBoundingClientRect().top - text.getBoundingClientRect().top) > 2) return
+    top.classList.add('side')
+    bar.classList.remove('fit-short', 'fit-icon')
+    if (over()) bar.classList.add('fit-short')
+    if (over()) bar.classList.add('fit-icon')
+    const extra = bar.getBoundingClientRect().height - text.getBoundingClientRect().height
+    if (extra > 0) bar.style.marginBottom = -Math.min(extra, 10) + 'px'
+  }
   let fitQueued = false
   function fitWhens() {
     if (fitQueued) return
@@ -214,6 +239,7 @@
     requestAnimationFrame(() => { fitQueued = false; fitWhensNow() })
   }
   function fitWhensNow() {
+    fitHead()
     fitFoot()
     app.querySelectorAll('.card .meter:not(.mini):not(.mdl) .when').forEach((w) => {
       w.classList.remove('age-short', 'age-gone', 'use-short')
@@ -310,6 +336,7 @@
   function folderName(p) { return String(p).split(/[\\/]/).filter(Boolean).pop() || String(p) }
 
   function send(type, data, key) {
+    if (ex && type !== 'note') return
     lastJson = ''
     if (key === 'update' && rendered && !cvAnim && !stack.length && app.querySelector('.toolbar [data-fk="update"]')) { busy.add(key); patchUpdating() }
     else {
@@ -445,7 +472,7 @@
         icon('history', 'sm'), 'Activity log'),
       h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); send('checkAll') } },
         icon('shield', 'sm'), 'Check everything'),
-      h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); startTour(TOUR) } },
+      h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); startTour(TOUR, true) } },
         icon('info', 'sm'), 'Take the tour'),
       h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); send('openConfig') } },
         icon('edit', 'sm'), 'Open settings file'))
@@ -989,7 +1016,7 @@
   const SLIDE_PAGE = '[data-acc].card, [data-acc].lrow, .pin-row[data-sk]'
   const slideKey = (el) => el.dataset.sk || (el.classList.contains('lrow') ? 'row:' : 'card:') + el.dataset.acc
   function slideCapture(root, sel) {
-    if (reduceMotion() || cvAnim || cvPending || document.documentElement.classList.contains('cv-anim')) return null
+    if (reduceMotion() || swapping || cvAnim || cvPending || document.documentElement.classList.contains('cv-anim')) return null
     const map = new Map()
     root.querySelectorAll(sel).forEach((el) => { if (!el.classList.contains('slide-ghost')) map.set(slideKey(el), { r: el.getBoundingClientRect(), el }) })
     return { map, w: root.clientWidth }
@@ -1751,6 +1778,7 @@
       }
     }
     if (wasTop) restoreFocus(pop.back)
+    if (pop.closed) pop.closed()
   }
   function cancelPop(pop) { if (pop.cancel) pop.cancel(); else closePop(pop) }
   function closeEdit() { const top = stack[stack.length - 1]; if (top) closePop(top) }
@@ -1981,8 +2009,10 @@
     const said = () => {
       const label = btn.querySelector('span')
       if (!label) return
+      const was = label.dataset.was || label.textContent
+      label.dataset.was = was
       label.textContent = 'Copied'
-      setTimeout(() => { label.textContent = 'Copy' }, 1500)
+      setTimeout(() => { label.textContent = was }, 1500)
     }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1994,54 +2024,498 @@
     said()
   }
 
-  function phoneArt() {
+  function remoteArt() {
     const src = typeof window.__AWAYDESK__ === 'string' && window.__AWAYDESK__ ? window.__AWAYDESK__ : null
-    return src ? h('div', { class: 'phone-art' }, h('img', { src, alt: '', width: '500', height: '500', draggable: 'false' })) : null
+    return src ? h('div', { class: 'remote-art' }, h('img', { src, alt: '', width: '500', height: '500', draggable: 'false' })) : null
   }
 
-  const phoneOf = () => Object.assign({ mode: 'soon', checking: false }, (state && state.phone) || {})
-  function phoneButton() {
-    if (!state || !state.phone) return null
-    return h('button', { class: 'btn ghost icon-only phone-btn', 'data-fk': 'phone', title: 'Use your chats from your phone', 'aria-label': 'Phone',
-      'aria-haspopup': 'dialog', onclick: () => phoneDialog() }, icon('phone', 'sm'))
+  let remoteNow = null
+  let remotePop = null
+  const remoteOf = (r) => Object.assign({ platform: 'windows', engine: 'missing', stage: 'new', seen: null, firstTime: null, setup: null,
+    disable: null, disabled: null, problem: null, access: false, devices: [], pairing: null, notice: null, say: null, update: null }, r || remoteNow || {})
+  const REMOTE_LINES = [['devices', 'From your phone, tablet or laptop: see your chats, answer Claude and switch accounts from anywhere, at home, at the office or on mobile data.'],
+    ['globe', 'Nothing to install on the other device. Scan a code or open a link, and your chats open in its browser.'],
+    ['lock', 'End-to-end encryption all the way from your device to this PC.']]
+  const SETUP_WORDS = { install: 'Installing Awaydesk', pc: 'Setting up this PC', certificate: 'Getting this PC’s certificate. This process may take a few minutes.',
+    start: 'Starting Awaydesk' }
+  const DISABLE_WORDS = { devices: 'Removing every device', access: 'Turning Remote access off', record: 'Deleting this PC’s record on the Awaydesk (beta) service',
+    stop: 'Stopping Awaydesk' }
+  const NEW_PC = ['install', 'pc', 'certificate']
+  const remoteConnected = (name) => 'A new device was connected: ' + name + '. If it wasn’t you, remove it here and reset the address.'
+  const codeLeft = (pairing, now) => typeof pairing.expiresAt === 'number' ? pairing.expiresAt - now : null
+
+  function remoteAgreed(r) {
+    if (!r.firstTime) return false
+    return r.seen === true || (typeof r.seen === 'string' && r.seen !== '' && r.seen === String(r.firstTime.version || ''))
+  }
+  const remotePoint = (x) => !!x && typeof x === 'object' && typeof x.bold === 'string' && typeof x.text === 'string'
+  function remoteText(r) {
+    const ft = r.firstTime
+    return !!ft && typeof ft === 'object' && typeof ft.version === 'string' && ft.version !== '' && Array.isArray(ft.points) && ft.points.some(remotePoint)
+  }
+  function remoteFresh(r) {
+    return r.platform === 'windows' && r.engine === 'ready' && !r.problem && !remoteAgreed(r) &&
+      (r.stage === 'new' || (r.stage === 'disabled' && !(r.disabled && r.disabled.kept)))
+  }
+  function remoteFace(r, now) {
+    if (r.platform === 'other') return 'welcome'
+    if (r.engine === 'checking') return 'checking'
+    if (r.engine === 'installing') return 'getting'
+    if (r.engine !== 'ready') return r.engine === 'missing' ? 'welcome' : 'engine'
+    if (r.problem && r.problem.kind === 'elsewhere') return 'attention'
+    if (r.stage === 'disabled') return 'disabled'
+    if (r.stage === 'disabling') return 'disabling'
+    if (r.problem) return 'attention'
+    if (r.stage === 'new') return 'welcome'
+    if (r.stage === 'setup') return 'getting'
+    if (r.pairing) { const left = codeLeft(r.pairing, now); return left !== null && left <= 0 ? 'expired' : 'scan' }
+    return 'devices'
+  }
+  function remoteMark(r) {
+    if (r.platform === 'other' || r.engine === 'checking' || r.engine === 'missing') return null
+    if (r.engine === 'installing') return { mark: 'working', words: 'Remote access is being set up' }
+    if (r.engine !== 'ready' || r.problem) return { mark: 'attention', words: 'Remote access needs you' }
+    if (r.waiting === true && remoteFresh(r)) return { mark: 'attention', words: 'Remote access needs you' }
+    if (r.stage === 'setup') return { mark: 'working', words: 'Remote access is being set up' }
+    if (r.stage === 'disabling') return { mark: 'working', words: 'Disabling Awaydesk' }
+    if (r.stage === 'ready' && !r.access) return { mark: 'off', words: 'Remote access is off' }
+    if (r.stage === 'ready' && r.devices.length) return { mark: 'on', words: 'Remote access is on' }
+    return null
+  }
+  function remoteButton() {
+    if (!remoteNow) return null
+    const r = remoteOf()
+    if (r.platform === 'other') {
+      const later = 'Remote access: coming to Mac and Linux later'
+      return h('button', { class: 'btn ghost icon-only remote-btn', 'data-fk': 'remote', title: later, 'aria-label': later,
+        'aria-haspopup': 'dialog', onclick: () => remoteDialog() }, icon('devices', 'sm'))
+    }
+    const m = remoteMark(r)
+    const off = r.engine === 'ready' && r.stage === 'disabled'
+    const words = m ? m.words : off ? 'Remote access: Awaydesk is disabled' : 'Remote access: use your chats from your phone, tablet or laptop'
+    return h('button', { class: 'btn remote remote-btn', 'data-fk': 'remote', 'data-mark': m ? m.mark : null,
+      title: words, 'aria-label': m ? 'Remote access. ' + m.words : off ? 'Remote access. Awaydesk is disabled' : 'Remote access',
+      'aria-haspopup': 'dialog', onclick: () => remoteDialog() },
+    h('span', { class: 'rb-ico' }, icon('devices', 'sm'), m ? h('span', { class: 'remote-mark ' + m.mark, 'aria-hidden': 'true' }) : null),
+    h('span', { class: 'tb-long', text: 'Remote access' }), h('span', { class: 'tb-short', text: 'Remote' }))
+  }
+  function patchRemoteButton() {
+    if (!state || !rendered || view === 'log') return
+    const old = app.querySelector('.toolbar .remote-btn')
+    const next = remoteButton()
+    if (old && next && old.classList.contains('remote') === next.classList.contains('remote')) {
+      const had = document.activeElement === old
+      old.replaceWith(next)
+      if (had) next.focus({ preventScroll: true })
+      fitHead()
+      return
+    }
+    if ((old || next) && !stack.length && !ex) renderSafely()
+  }
+  function gotRemote(r, open) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return
+    remoteNow = r
+    const showing = remotePop && stack.includes(remotePop)
+    if (showing && remotePop.refresh && !remotePop.box.hidden) remotePop.refresh()
+    patchRemoteButton()
+    if (open && !showing) { if (tour) endTour(); remoteDialog() }
   }
 
-  function phoneDialog() {
+  function qrPicture(rows, ranOut) {
+    const NS = 'http://www.w3.org/2000/svg'
+    const n = rows.length
+    const svg = document.createElementNS(NS, 'svg')
+    svg.setAttribute('viewBox', '-4 -4 ' + (n + 8) + ' ' + (n + 8))
+    svg.setAttribute('shape-rendering', 'crispEdges')
+    svg.setAttribute('role', 'img')
+    svg.setAttribute('aria-label', ranOut ? 'A QR code that has run out' : 'QR code to scan with your phone or tablet')
+    let d = ''
+    rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === '1') d += 'M' + x + ' ' + y + 'h1v1h-1z' })
+    const path = document.createElementNS(NS, 'path')
+    path.setAttribute('d', d)
+    svg.append(path)
+    return h('div', { class: 'remote-qr' + (ranOut ? ' ran-out' : '') }, svg, ranOut ? h('span', { class: 'pf-ranout', text: 'This code has run out.' }) : null)
+  }
+  const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') }
+
+  function drawnTick() {
+    const NS = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 64 64')
+    svg.setAttribute('aria-hidden', 'true')
+    const c = document.createElementNS(NS, 'circle')
+    for (const [k, v] of [['cx', '32'], ['cy', '32'], ['r', '26']]) c.setAttribute(k, v)
+    const p = document.createElementNS(NS, 'path')
+    p.setAttribute('d', 'M21 33l8 8 15-16')
+    svg.append(c, p)
+    return svg
+  }
+
+  function stepList(words, at, fresh) {
+    return h('ol', { class: 'pf-steps' }, ...words.map((w, i) => {
+      const st = i < at ? 'done' : i === at ? 'run' : 'wait'
+      return h('li', { class: st + (st === 'done' && i >= fresh ? ' fresh' : '') },
+        h('span', { class: 'pf-dot', 'aria-hidden': 'true' }, st === 'done' ? icon('check') : null),
+        h('span', { text: w }),
+        h('span', { class: 'sr-only', text: st === 'done' ? ' (done)' : st === 'run' ? ' (in progress)' : '' }))
+    }))
+  }
+
+  function remoteDialog() {
+    if (remotePop && stack.includes(remotePop)) return
     const tid = uid()
-    const box = h('div', { class: 'dialog phone-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid })
+    const box = h('div', { class: 'dialog remote-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid })
+    let local = null
+    let wait = null
+    let started = false
+    let declined = false
     let drawn = ''
-    const close = () => closePop(pop)
+    let shown = ''
+    let pairedBefore = null
+    let ticked = { setup: -1, disable: -1 }
+    let retried = 0
+    let after = null
+    let morphT = null
+    const faceOf = (r) => {
+      if (local) return local.face
+      const f = remoteFace(r, Date.now())
+      const fresh = (f === 'welcome' || f === 'disabled') && remoteFresh(r)
+      if (wait && wait.get && fresh) wait = null
+      if (wait && (f !== wait.from || Date.now() > wait.until)) {
+        const refused = wait.agree && fresh && f === wait.from
+        wait = null
+        if (refused && remoteText(r)) { local = { face: 'what', first: true, failed: true }; return 'what' }
+      }
+      if (wait) return 'getting'
+      if (fresh && (started || (r.waiting === true && !declined))) {
+        if (!remoteText(r)) return 'notext'
+        local = { face: 'what', first: true }
+        return 'what'
+      }
+      return f
+    }
+    const close = () => {
+      clearTimeout(after)
+      const f = faceOf(remoteOf())
+      if (f === 'scan' || f === 'expired') send('remoteCancel')
+      closePop(pop)
+    }
+    const go = (l) => { local = l; draw() }
+    const pressStart = (setup, how, data) => {
+      wait = Object.assign({ from: remoteFace(remoteOf(), Date.now()), until: Date.now() + 15000, setup }, how || {})
+      local = null
+      send('remoteStart', data)
+      draw()
+    }
+    const getStarted = (setup) => {
+      started = true
+      declined = false
+      if (remoteFresh(remoteOf())) { local = null; draw() } else pressStart(setup, { get: true })
+    }
+    const btn = (label, cls, fn, more) => h('button', Object.assign({ class: 'btn ' + cls, 'data-k': label, onclick: fn }, more || {}), label)
+    const head = (title, line, cls) => h('div', { class: 'pf-head' + (cls ? ' ' + cls : '') }, h('h3', { id: tid, text: title }), line ? h('p', { text: line }) : null)
+    const quiet = (text) => h('p', { class: 'pf-quiet-note', text })
+    const alertMark = () => h('div', { class: 'pf-alert', 'aria-hidden': 'true' }, icon('alert'))
+
+    const FACES = {
+      welcome(r) {
+        const other = r.platform === 'other'
+        const main = other ? null : btn('Get started', 'primary', () => getStarted({ steps: NEW_PC, step: remoteOf().engine === 'ready' ? 1 : 0 }))
+        const closeBtn = btn('Close', 'ghost', close)
+        return { main: main || closeBtn, parts: [head('Remote access to your chats'), remoteArt(),
+          h('ul', { class: 'remote-points' }, ...REMOTE_LINES.map(([ic, text]) => h('li', null, icon(ic, 'sm'), h('span', { text })))),
+          h('div', { class: 'actions' }, other ? h('span', { class: 'remote-soon', text: 'Coming to Mac and Linux later.' }) : null, closeBtn, main)] }
+      },
+      checking() {
+        const closeBtn = btn('Close', 'primary', close)
+        return { main: closeBtn, parts: [head('Remote access'), remoteArt(), stepList(['Finding Awaydesk'], 0, 0), h('div', { class: 'actions' }, closeBtn)] }
+      },
+      engine(r) {
+        const say = r.say || {}
+        const again = btn(say.button || 'Try again', 'primary', () => send('remoteStart'))
+        return { main: again, parts: [alertMark(), head(say.title || 'Remote access', say.text || null),
+          say.words ? h('p', { class: 'remote-words', text: say.words }) : null,
+          h('div', { class: 'actions' }, btn('Close', 'ghost', close), again)] }
+      },
+      what(r) {
+        const ft = r.firstTime && typeof r.firstTime === 'object' ? r.firstTime : {}
+        const said = (x) => (typeof x === 'string' && x ? x : null)
+        const first = local.first
+        const points = (Array.isArray(ft.points) ? ft.points.filter(remotePoint) : []).concat(remotePoint(ft.notAnthropic) ? [Object.assign({ quiet: true }, ft.notAnthropic)] : [])
+        const title = said(ft.title) || 'What Remote access is'
+        const body = h('div', { class: 'pf-scroll', tabindex: '0', 'aria-label': title },
+          said(ft.lead) ? h('p', { class: 'pf-lead', text: ft.lead }) : null,
+          h('ul', { class: 'pf-what' }, ...points.map((x) => h('li', { class: x.quiet ? 'quiet' : null }, h('strong', { text: x.bold }), ' ', x.text))),
+          said(ft.more) ? h('p', { class: 'pf-more' }, h('button', { class: 'linkbtn', 'data-k': 'details', onclick: () => send('remoteDetails') }, ft.more)) : null)
+        if (!first) {
+          const back = btn('Back', 'primary', () => go(null))
+          return { main: back, parts: [head(title), body, h('div', { class: 'actions' }, back)] }
+        }
+        const goOn = btn(said(ft.button) || 'Continue', 'primary', () => {
+          if (!tick.checked) return
+          if (remoteText(remoteOf()) && typeof ft.version === 'string' && ft.version) pressStart({ steps: NEW_PC, step: 1 }, { agree: true }, { agreed: ft.version })
+          else go(null)
+        }, { disabled: true })
+        const tick = h('input', { type: 'checkbox', id: tid + '-ok', 'data-k': 'tick', onchange: () => { goOn.disabled = !tick.checked } })
+        return { main: tick, parts: [head(title),
+          local.failed ? noticeEl({ tone: 'warn', cls: 'inline', text: 'Setting up didn’t start. Tick the box and try again.' }) : null, body,
+          h('label', { class: 'check pf-tick', for: tid + '-ok' }, tick, h('span', { text: said(ft.tick) || 'I understand' })),
+          h('div', { class: 'actions' }, btn('Back', 'ghost', () => { started = false; declined = true; go(null) }), goOn)] }
+      },
+      notext() {
+        const again = btn('Try again', 'primary', () => send('remoteOpen'))
+        return { main: again, parts: [alertMark(), head('The first-time text is missing',
+          'Awaydesk didn’t send the short text to read before setting up, so nothing is set up. Try again in a moment.'),
+        h('div', { class: 'actions' }, btn('Close', 'ghost', close), again)] }
+      },
+      getting(r) {
+        const s = (wait && wait.setup) || r.setup || { steps: NEW_PC, step: 0 }
+        const steps = s.steps && s.steps.length ? s.steps : NEW_PC
+        const fresh = ticked.setup < 0 ? s.step : ticked.setup
+        ticked.setup = s.step
+        const SLOW = { install: 'Installing Awaydesk is taking longer than usual. It carries on by itself.',
+          certificate: 'The certificate is taking longer than usual. This PC keeps waiting in the background and carries on by itself.' }
+        const slow = !s.slow ? null : SLOW[steps[s.step]] || 'This is taking longer than usual. It carries on by itself.'
+        const textNext = steps[s.step] === 'install' && !remoteAgreed(r) && (r.engine === 'installing' || !!(wait && wait.get))
+        const closeBtn = btn('Close', 'primary', close)
+        return { main: closeBtn, parts: [head('Getting ready'), remoteArt(),
+          slow ? noticeEl({ tone: 'warn', cls: 'inline', text: slow }) : null,
+          stepList(steps.map((x) => SETUP_WORDS[x] || x), s.step, fresh),
+          quiet(textNext ? 'You can close this. Installing carries on by itself. Then there is a short text to read before setup starts.'
+            : 'You can close this. Setting up carries on by itself, and the code to scan shows here when it is ready.'),
+          h('div', { class: 'actions' }, closeBtn)] }
+      },
+      scan(r, ranOut) {
+        const back = r.devices.length > 0
+        const leave = btn(back ? 'Back' : 'Cancel', ranOut ? 'ghost' : 'primary', () => (back ? send('remoteCancel') : close()))
+        const again = ranOut ? btn('Show a new one', 'primary', () => send('remoteConnect')) : null
+        const copy = h('button', { class: 'btn soft sm copy-btn', 'data-k': 'copy', 'aria-label': 'Copy link' }, icon('copy', 'sm'), h('span', { text: 'Copy link' }))
+        copy.addEventListener('click', () => copyText(r.pairing.url, copy))
+        const left = codeLeft(r.pairing, Date.now())
+        const pic = Array.isArray(r.pairing.qr) && r.pairing.qr.length > 0
+        return { main: again || leave, parts: [head('Connect a device'),
+          h('div', { class: 'remote-pair' }, pic ? qrPicture(r.pairing.qr, ranOut) : ranOut ? quiet('This code has run out.') : null,
+            ranOut || !pic ? null : h('div', { class: 'remote-scan' }, icon('phone', 'sm'), h('span', { text: 'Scan this with the camera of your phone or tablet' })),
+            ranOut ? null : h('div', { class: 'hint' }, 'The code works once. ', left === null ? null : h('span', { class: 'remote-left', text: mmss(left) + ' left' }))),
+          ranOut ? null : h('div', { class: 'field' }, h('span', { class: 'label', text: 'On a laptop, or without a camera, open this link:' }),
+            h('div', { class: 'link-row' }, h('div', { class: 'link-text', tabindex: '0', title: r.pairing.url, text: r.pairing.url }), copy)),
+          h('div', { class: 'actions' }, leave, again)] }
+      },
+      connected() {
+        const done = btn('Done', 'primary', () => { clearTimeout(after); go(null) })
+        return { main: done, parts: [h('div', { class: 'pf-done' }, drawnTick(),
+          h('h3', { id: tid, text: 'Device connected' }), h('div', { class: 'pf-name', text: local.name }),
+          h('p', { text: 'This device can now use your chats.' })),
+        h('div', { class: 'actions' }, done)] }
+      },
+      devices(r) {
+        const sw = h('button', { class: 'switch', role: 'switch', 'aria-checked': String(!!r.access), 'aria-label': 'Remote access', 'data-k': 'switch',
+          onclick: () => (r.access ? go({ face: 'confirm', kind: 'off' }) : send('remoteAccess', { on: true })) })
+        const done = btn('Done', 'primary', close)
+        const link = (label, fn, cls) => h('button', { class: 'linkbtn' + (cls ? ' ' + cls : ''), 'data-k': label, onclick: fn }, label)
+        const kindIcon = (d) => (d.kind === 'computer' ? 'laptop' : d.kind === 'tablet' ? 'tablet' : 'phone')
+        const fresh = r.notice ? noticeEl({ tone: 'info', cls: 'inline pf-notice', text: remoteConnected(r.notice.name),
+          buttons: [{ label: 'Dismiss', kind: 'ghost', fk: 'dismiss', onclick: () => send('remoteDismiss') }] }) : null
+        return { main: done, parts: [
+          h('div', { class: 'pf-head' }, h('h3', { id: tid, text: 'Your devices' }),
+            h('p', { class: 'pf-state ' + (r.access ? 'on' : 'off') }, h('strong', { text: r.access ? 'On:' : 'Off:' }),
+              r.access ? ' A device you have connected can reach this PC from anywhere.' : ' Your devices can’t reach this PC over the internet.')),
+          h('div', { class: 'remote-access' }, h('span', { class: 'grow', text: 'Remote access' }), sw),
+          h('div', { class: 'remote-devices' + (r.access ? '' : ' dim') }, ...(r.devices.length ? r.devices.map((d) => h('div', { class: 'remote-device' }, icon(kindIcon(d), 'sm'),
+            h('div', { class: 'grow' }, h('div', { class: 'remote-name', text: d.name }), d.when ? h('div', { class: 'hint', text: d.when }) : null),
+            h('button', { class: 'btn ghost sm', 'data-k': 'remove:' + d.id, 'aria-label': 'Remove ' + d.name, onclick: () => go({ face: 'confirm', kind: 'remove', id: d.id, name: d.name }) }, 'Remove')))
+            : [h('div', { class: 'pf-empty', text: 'No device is connected yet.' })])),
+          fresh,
+          h('div', { class: 'remote-more' }, h('button', { class: 'btn soft sm', 'data-k': 'another', onclick: () => send('remoteConnect') }, icon('plus', 'sm'),
+            r.devices.length ? 'Connect another device' : 'Connect a device')),
+          h('div', { class: 'pf-foot' }, link('What is this?', () => go({ face: 'what', first: false })),
+            link('Reset address', () => go({ face: 'confirm', kind: 'reset' })), link('Disable Awaydesk', () => go({ face: 'confirm', kind: 'disable' }), 'danger'),
+            done)] }
+      },
+      attention(r) {
+        const k = r.problem.kind
+        const closeBtn = btn('Close', k === 'notRunning' ? 'ghost' : 'primary', close)
+        if (k === 'notRunning') {
+          const start = btn(r.problem.starting ? 'Starting…' : 'Start', 'primary', () => send('remoteRun'), { disabled: r.problem.starting || null })
+          return { main: start, parts: [alertMark(), head('Awaydesk isn’t running', 'Your devices can’t reach this PC while it is stopped. Start it again here.'),
+            h('div', { class: 'actions' }, closeBtn, start)] }
+        }
+        if (k === 'refused') {
+          const at = new Date(typeof r.problem.retryAt === 'number' ? r.problem.retryAt : Date.now() + 864e5)
+          const next = new Date(); next.setDate(next.getDate() + 1)
+          const when = (at.toDateString() === next.toDateString() ? 'tomorrow' : at.toLocaleDateString([], { weekday: 'long' })) + ' at ' +
+            at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+          return { main: closeBtn, parts: [alertMark(), head('No remote slots available', 'The Awaydesk (beta) service takes only a limited number of new PCs every week, and currently there is no slot available.'),
+            quiet('This PC tries again by itself ' + when + '. You don’t need to do anything.'),
+            h('div', { class: 'actions' }, closeBtn)] }
+        }
+        if (k === 'service') {
+          return { main: closeBtn, parts: [alertMark(), head('Remote access needs you', r.problem.text || null), h('div', { class: 'actions' }, closeBtn)] }
+        }
+        if (k === 'elsewhere') {
+          return { main: closeBtn, parts: [alertMark(), head('Busy in another window', 'Another window is setting up or disabling Remote access right now. This one follows when it is done.'),
+            h('div', { class: 'actions' }, closeBtn)] }
+        }
+        return { main: closeBtn, parts: [alertMark(), head('Can’t reach the Awaydesk (beta) service', 'Your devices can’t connect to this PC until it is reachable again. This PC keeps trying.'),
+          h('div', { class: 'actions' }, closeBtn)] }
+      },
+      confirm() {
+        const c = local
+        const back = () => go(local.from || null)
+        if (c.kind === 'disable') return disableAsk(back)
+        const Q = {
+          remove: ['Remove ' + c.name + '?', 'This device can’t use your chats any more. To use it again, connect it with a new code.', 'Remove', () => send('remoteRemove', { id: c.id })],
+          reset: ['Reset the address?', 'This PC gets a new secret address. Every device is removed and has to connect again.', 'Reset address', () => send('remoteReset')],
+          off: ['Turn Remote access off?', 'Your devices can’t reach this PC over the internet until you turn it back on. They stay in the list.', 'Turn off', () => send('remoteAccess', { on: false })],
+        }[c.kind]
+        const yes = btn(Q[2], 'primary', () => { Q[3](); local = null; draw() })
+        return { main: yes, parts: [alertMark(), head(Q[0], Q[1]),
+          h('div', { class: 'actions' }, btn('Cancel', 'ghost', back), yes)] }
+      },
+      disabling(r) {
+        const s = r.disable || { steps: ['devices', 'access', 'stop'], step: 0 }
+        const fresh = ticked.disable < 0 ? s.step : ticked.disable
+        ticked.disable = s.step
+        const closeBtn = btn('Close', 'primary', close)
+        return { main: closeBtn, parts: [head('Disabling Awaydesk'), stepList(s.steps.map((x) => DISABLE_WORDS[x] || x), s.step, fresh),
+          quiet('You can close this. It carries on by itself.'), h('div', { class: 'actions' }, closeBtn)] }
+      },
+      disabled(r) {
+        const kept = !!(r.disabled && r.disabled.kept)
+        const onward = () => (kept ? pressStart({ steps: ['start'], step: 0 }) : getStarted({ steps: NEW_PC, step: 1 }))
+        const again = btn(kept ? 'Turn on' : 'Get started', 'primary', onward)
+        const p = r.problem
+        if (p && p.kind === 'service' && p.text) {
+          const retry = btn('Try again', 'primary', () => {
+            if (Date.now() - retried < 1500) return
+            retried = Date.now()
+            send('remoteDisable', { deleteRecord: false })
+            draw()
+          })
+          return { main: retry, parts: [alertMark(), head('Disable Awaydesk did not finish', p.text),
+            h('div', { class: 'actions' }, btn('Close', 'ghost', close), btn(kept ? 'Turn on' : 'Get started', 'soft', onward), retry)] }
+        }
+        return { main: again, parts: [h('div', { class: 'pf-done still' }, drawnTick()), head('Awaydesk is disabled', kept
+          ? 'Every device is removed, Remote access is off and Awaydesk is stopped. You can turn it on again here at any time.'
+          : 'Every device is removed, Remote access is off, Awaydesk is stopped and this PC’s record on the Awaydesk (beta) service is deleted. You can set it up again here, like a new PC.'),
+        h('div', { class: 'actions' }, btn('Close', 'ghost', close), again)] }
+      },
+    }
+
+    function disableAsk(back) {
+      const del = h('input', { type: 'checkbox', id: tid + '-del', 'data-k': 'delete', 'aria-describedby': tid + '-delnote' })
+      del.checked = !!local.del
+      const note = h('p', { class: 'pf-quiet-note pf-del-note', id: tid + '-delnote', text: 'Setting up again then counts as a new PC, and may have to wait until tomorrow.' })
+      note.hidden = !del.checked
+      del.addEventListener('change', () => { local.del = del.checked; grow(() => { note.hidden = !del.checked }) })
+      const yes = btn('Disable Awaydesk', 'primary', () => { send('remoteDisable', { deleteRecord: del.checked }); local = null; draw() })
+      return { main: yes, parts: [alertMark(), head('Disable Awaydesk?',
+        'Every device is removed, Remote access is turned off and Awaydesk stops and no longer starts with Windows. This PC keeps its certificate, so turning it on again later is quick.'),
+      h('label', { class: 'check pf-tick pf-del', for: tid + '-del' }, del, h('span', { text: 'Also delete this PC’s record on our servers' })), note,
+      h('div', { class: 'actions' }, btn('Cancel', 'ghost', back), yes)] }
+    }
+
+    function grow(change) {
+      clearTimeout(morphT)
+      box.classList.remove('pf-morph')
+      box.style.height = ''
+      const h0 = box.getBoundingClientRect().height
+      change()
+      const h1 = box.getBoundingClientRect().height
+      if (Math.abs(h1 - h0) < 0.5 || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+      box.style.height = h0 + 'px'
+      void box.offsetHeight
+      box.classList.add('pf-morph')
+      box.style.height = h1 + 'px'
+      morphT = setTimeout(() => { box.classList.remove('pf-morph'); box.style.height = '' }, 320)
+    }
+
+    const morph = (face, changed) => {
+      const old = box.querySelector(':scope > .pf-face:not(.pf-leaving)')
+      for (const g of box.querySelectorAll(':scope > .pf-leaving')) g.remove()
+      clearTimeout(morphT)
+      const h0 = box.getBoundingClientRect().height
+      box.classList.remove('pf-morph')
+      box.style.height = ''
+      if (!old) { box.append(face); return }
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { old.replaceWith(face); return }
+      if (changed) {
+        const top = old.offsetTop
+        old.classList.remove('pf-entering')
+        old.classList.add('pf-leaving')
+        old.style.top = top + 'px'
+        old.setAttribute('aria-hidden', 'true')
+        old.inert = true
+        old.before(face)
+        face.classList.add('pf-entering')
+      } else old.replaceWith(face)
+      const h1 = box.getBoundingClientRect().height
+      if (Math.abs(h1 - h0) > 0.5) {
+        box.style.height = h0 + 'px'
+        void box.offsetHeight
+        box.classList.add('pf-morph')
+        box.style.height = h1 + 'px'
+      }
+      morphT = setTimeout(() => {
+        box.classList.remove('pf-morph')
+        box.style.height = ''
+        for (const g of box.querySelectorAll(':scope > .pf-leaving')) g.remove()
+        face.classList.remove('pf-entering')
+      }, 320)
+    }
+
     const draw = () => {
-      const p = phoneOf()
-      const json = JSON.stringify(p)
+      const r = remoteOf()
+      if (!local && (shown === 'scan' || shown === 'expired') && !r.pairing && pairedBefore) {
+        const fresh = r.devices.find((d) => !pairedBefore.includes(d.id))
+        if (fresh) {
+          local = { face: 'connected', name: fresh.name }
+          clearTimeout(after)
+          after = setTimeout(() => { if (local && local.face === 'connected') go(null) }, 4000)
+        }
+      }
+      const f = faceOf(r)
+      if (f === 'scan' || f === 'expired') { if (!pairedBefore || (shown !== 'scan' && shown !== 'expired')) pairedBefore = r.devices.map((d) => d.id) }
+      else if (f !== 'connected') pairedBefore = null
+      if (f !== 'getting') ticked.setup = -1
+      if (f !== 'disabling') ticked.disable = -1
+      const key = f + (local && local.kind ? ':' + local.kind : '') + (local && local.face === 'what' ? ':' + local.first : '')
+      if (local && key === shown) return
+      const json = JSON.stringify([key, r, local, wait && wait.setup])
       if (json === drawn) return
-      const hadFocus = box.contains(document.activeElement)
+      const changed = key !== shown && !(key === 'expired' && shown === 'scan') && !(key === 'scan' && shown === 'expired')
+      const had = box.contains(document.activeElement) ? document.activeElement.getAttribute('data-k') : null
+      let built, face
+      try {
+        built = FACES[f === 'expired' ? 'scan' : f](r, f === 'expired')
+        face = h('div', { class: 'pf-face pf-' + (f === 'expired' ? 'scan' : f) }, ...built.parts.filter(Boolean))
+      } catch (e) { return }
       drawn = json
-      let first = null
-      let note = null
-      let go = null
-      if (p.mode === 'connect') go = h('button', { class: 'btn primary', onclick: () => { send('phoneAction'); close() } }, 'Connect a phone')
-      else if (p.mode === 'get') go = h('button', { class: 'btn primary', onclick: () => { send('phoneAction'); close() } }, 'Get Awaydesk')
-      else if (p.mode === 'other') note = h('span', { class: 'phone-soon', text: 'Coming to Mac and Linux later.' })
-      else note = h('span', { class: 'phone-soon', text: p.checking ? 'Looking for Awaydesk…' : 'Coming soon' })
-      const closeBtn = h('button', { class: 'btn ghost', onclick: close }, 'Close')
-      box.replaceChildren(xBtn(close),
-        h('div', null, h('h3', { id: tid, text: 'Use your chats from your phone' })),
-        phoneArt(),
-        h('ul', { class: 'phone-points' },
-          ...[['phone', 'See your chats, answer Claude and switch accounts from anywhere: home, office or mobile data.'],
-            ['globe', 'Nothing to install on the phone. Scan a code and your chats open in its browser.'],
-            ['lock', 'End-to-end encryption all the way from your phone to this PC.']]
-            .map(([ic, text]) => h('li', null, icon(ic, 'sm'), h('span', { text })))),
-        h('div', { class: 'actions' }, note, closeBtn, go))
-      first = go || closeBtn
+      shown = key
+      const qr = f === 'scan' && changed ? face.querySelector('.remote-qr') : null
+      if (qr) qr.classList.add('pf-qr-in')
+      morph(face, changed)
       fitActions(box)
-      if (hadFocus) first.focus()
+      const again = had && !changed ? face.querySelector('[data-k="' + CSS.escape(had) + '"]') : null
+      ;(again && !again.disabled ? again : built.main).focus({ preventScroll: true })
+    }
+    const tickLeft = () => {
+      const r = remoteOf()
+      if (wait && Date.now() > wait.until) { draw(); return }
+      if (!r.pairing || local) return
+      const left = codeLeft(r.pairing, Date.now())
+      if (left === null) return
+      if (left <= 0) { if (shown === 'scan') draw(); return }
+      const el = box.querySelector('.remote-left')
+      if (el) el.textContent = mmss(left) + ' left'
     }
     const pop = showDialog(box, { cancel: close, refresh: draw })
+    remotePop = pop
+    pop.closed = () => { clearTimeout(after); if (remotePop === pop) remotePop = null; send('remoteClose') }
+    box.append(xBtn(close))
     draw()
-    send('phoneOpen')
-    box.querySelector('.actions .btn:last-child').focus()
+    pop.timer = setInterval(() => { if (!box.isConnected) clearInterval(pop.timer); else tickLeft() }, 1000)
+    send('remoteOpen')
   }
 
   function checksBox(spec, answer) {
@@ -2321,22 +2795,134 @@
     box.querySelector('.actions .btn.primary').focus()
   }
 
-  const TOUR = [
-    { id: 'cards', sel: '.grid .card', title: 'Your accounts',
-      text: 'Each card shows an account’s limits as they change; point at its name for how long its logins last. The highlighted one is the active account: the one Claude Code is using now.' },
-    { id: 'switch', sel: '.switch-btn', title: 'Switch in a click',
-      text: 'Open chats carry on with the new account from their next message. No reload, nothing lost.' },
-    { id: 'plan', sel: '.plan-badge', title: 'Plan at a glance',
-      text: 'Free, Pro, Max, Ultra or Team. The status bar also shows how many days each login has left.' },
-    { id: 'pinbtn', sel: '.grid .pin-btn', title: 'Each account’s pins',
-      text: 'The blue pin opens what’s pinned to the account and its pinning login. The number counts its pinned chats and folders.' },
-    { id: 'pins', sel: '.tools .t-pins', title: 'Pin a chat or a folder',
-      text: 'Give one chat, or every window of a folder, an account of its own, while the rest follow your switches.' },
-    { id: 'auto', sel: '.ac-steps', title: 'Never stuck at a limit',
+  const ANY_CARD = '.results .card, .results .lrow'
+  const NO_CARD = '.accounts .empty'
+  const TOUR_ALL = [
+    { id: 'cards', title: 'Your accounts',
+      sel: ANY_CARD, text: 'Each card shows an account’s limits as they change; point at its name for how long its logins last. The highlighted one is the active account: the one Claude Code is using now.',
+      alt: [{ sel: NO_CARD, text: 'Every account you save gets a card here. It shows the limits as they change, and the highlighted one is the account Claude Code is using now.' }] },
+    { id: 'add', title: 'Add an account', sel: '.toolbar [data-fk="add"]',
+      text: 'Sign in to another Claude account and it joins your list. You can also bring in an account from another PC here.' },
+    { id: 'switch', title: 'Switch in a click',
+      sel: '.switch-btn:not(.active-mark), .l-switch:not(.active-mark):not(.signin-btn)', text: 'Open chats carry on with the new account from their next message. No reload, nothing lost.',
+      alt: [{ sel: '.switch-btn.active-mark, .l-switch.active-mark', text: 'The account in use says Active. Once you have two accounts, every other card has a Switch button, and open chats carry on with it from their next message.' },
+        { sel: '.toolbar [data-fk="add"]', text: 'Add a second account and each card gets a Switch button. Open chats carry on with the new account from their next message, and nothing is lost.' }] },
+    { id: 'plan', only: 'update', title: 'Plan at a glance',
+      sel: '.results .plan-badge', text: 'Free, Pro, Max, Ultra or Team. The status bar also shows how many days each login has left.',
+      alt: [{ sel: NO_CARD, text: 'Each card shows its account’s plan: Free, Pro, Max, Ultra or Team. The status bar also shows how many days each login has left.' }] },
+    { id: 'session', title: 'Start a session early',
+      sel: '.card .icon-btn.start', text: 'The play button starts an account’s 5-hour session now, without switching to it, so it resets sooner. Keep alive, in its menu, does this for you.',
+      alt: [{ sel: ANY_CARD, text: 'Once you have another account, a play button here starts its 5-hour session now, without switching to it, so it resets sooner.' },
+        { sel: NO_CARD, text: 'Each card gets a play button that starts its account’s 5-hour session now, without switching to it, so it resets sooner.' }] },
+    { id: 'switches', title: 'Remote Control and Artifacts',
+      sel: '.card .card-foot .toggle', text: 'Two switches on each card. Turn Remote Control, or Artifacts (publishing to claude.ai), off for one account only.',
+      alt: [{ sel: ANY_CARD, text: 'Each card has a Remote Control switch and an Artifacts switch (publishing to claude.ai), so you can turn either off for one account only. They can be hidden in Settings.' },
+        { sel: NO_CARD, text: 'Each card has a Remote Control switch and an Artifacts switch (publishing to claude.ai), so you can turn either off for one account only.' }] },
+    { id: 'pinbtn', only: 'update', title: 'Each account’s pins',
+      sel: '.grid .pin-btn', text: 'The blue pin opens what’s pinned to the account and its pinning login. The number counts its pinned chats and folders.',
+      alt: [{ sel: '.results .lrow [data-menu^="actions:"]', text: 'In the list, open an account’s three dots and choose Pins to see what’s pinned to it and its pinning login.' },
+        { sel: NO_CARD, text: 'Each card gets a blue pin. It opens what’s pinned to that account and its pinning login, and counts its pinned chats and folders.' }] },
+    { id: 'pins', title: 'Pin chats and folders',
+      sel: '.tools .t-pins', text: 'Give one chat, or every window of a folder, an account of its own, while the rest follow your switches.',
+      alt: [{ sel: '.pins .section-head .btn', text: 'Give every window of a folder an account of its own, while the rest follow your switches. Once you have an account, you can pin a single chat too.' }] },
+    { id: 'auto', title: 'Never stuck at limits', sel: '.ac-steps',
       text: 'When a chat hits its limit, it can switch account or wait for the reset, then carry on by itself.' },
-    { id: 'settings', sel: '[data-menu="settings:x"]', title: 'Make it yours',
-      text: 'Choose what the cards show, check that everything works, and take this tour again from here any time.' },
+    { id: 'remote', title: 'Remote access', sel: '.toolbar .remote-btn',
+      text: 'See your chats, answer Claude and switch accounts from your phone, tablet or laptop. Set it up here; there is nothing to install on the other device.' },
+    { id: 'log', title: 'The activity log', sel: '.toolbar .log-btn',
+      text: 'Every switch and why, the chats that hit a limit, and what auto-continue did. After you have been away, a short note says what happened.' },
+    { id: 'view', title: 'Your view',
+      sel: '.tools .t-sort', text: 'Search, filter and sort your accounts here, and drag them into your own order. The buttons beside it make the cards compact, or show a list.',
+      alt: [{ sel: '.tools .view-toggle', text: 'Show your accounts as cards or a list, roomy or compact. From four accounts up, search, filter, sort and your own order appear here too.' },
+        { sel: '.accounts .section-head', text: 'Once you have accounts, buttons here show them as cards or a list, roomy or compact. From four accounts up, you can also search, filter, sort and set your own order.' }] },
+    { id: 'settings', only: 'update', title: 'Make it yours', sel: '[data-menu="settings:x"]',
+      text: 'Choose what the cards and the status bar show, check that everything works, and take this tour again from here any time.' },
   ]
+  const TOUR = TOUR_ALL.filter((t) => !t.only)
+
+  function exampleWorld(real, t) {
+    const H = 3600000
+    const D = 24 * H
+    const lim = (percent, ms) => ({ percent, resetsAt: new Date(t + ms).toISOString() })
+    const acct = (name, label, icon, color, email, plan, { main, pin, ...o }) => Object.assign({
+      name, label, icon, color, email, org: null, orgId: 'org-' + name, active: false, mostRoom: false, needsLogin: false,
+      remoteOff: false, artifactsOff: false, starting: false, keepAlive: false, context: null, plan,
+      session: null, weekly: null, scoped: null, noSession: false, fetchedAtMs: t - 2 * 60000, windowLogin: null, extra: null,
+    }, o, { loginExpiresAt: t + main * D, pinning: { expiresAt: t + pin * D } })
+    const accounts = [
+      acct('ex-studio', 'Studio', 'briefcase', 'blue', 'studio@home.example', 'Max',
+        { active: true, main: 21, pin: 25, session: lim(37, 2.5 * H), weekly: lim(48, 2 * D + 6 * H), scoped: Object.assign(lim(30, 2 * D + 6 * H), { model: 'Fable' }), pinCount: 0 }),
+      acct('ex-side', 'Side project', 'rocket', 'purple', 'side@projects.example', 'Pro',
+        { main: 14, pin: 9, session: lim(12, 4 * H), weekly: lim(23, 6 * D), pinCount: 1 }),
+      acct('ex-desk', 'Team desk', 'organization', 'green', 'desk@team.example', 'Team Max',
+        { main: 20, pin: 12, session: lim(54, 1.5 * H), weekly: lim(38, 3 * D), pinCount: 1 }),
+      acct('ex-lab', 'Research', 'telescope', 'teal', 'lab@research.example', 'Ultra',
+        { main: 18, pin: 22, noSession: true, weekly: lim(61, 5 * D), scoped: Object.assign(lim(42, 5 * D), { model: 'Fable' }), pinCount: 0 }),
+    ]
+    const folder = '/projects/example-site'
+    const features = real && real.features ? real.features : { artifacts: true, spareLogin: true, startSession: true, context: true, transfer: true, autoContinue: true, keepAlive: true }
+    return {
+      now: t, registryError: null, duplicates: [], edition: (real && real.edition) || 'main', version: (real && real.version) || '', tracking: true, updating: false,
+      features, live: { email: accounts[0].email, saved: true, label: accounts[0].label },
+      window: { folder, pinnedTo: null, pinnedLabel: null, needsPinning: null },
+      accounts,
+      pins: [{ folder, name: 'ex-side', label: 'Side project', here: false, ready: true }],
+      chatPins: [{ id: 'ex-chat', name: 'ex-desk', label: 'Team desk', title: 'Draft the launch notes', ready: true, waiting: false }],
+      thisChat: null, autoContinue: { mode: 'switch', pick: 'room', order: [], early: null, waiting: [] },
+      prefs: {}, welcome: null, checklist: null, remote: (real && real.remote) || null, example: true,
+    }
+  }
+  function fewAccounts() { return ((state && state.accounts) || []).length < 2 }
+
+  function enterExamples() {
+    const own = (state && state.accounts) || []
+    ex = { state, receivedAt, lastJson, lastShape, acEditing, busy: new Set(busy), find: Object.assign({}, find), collapsed: new Set(collapsed),
+      scrollY: window.scrollY, held: null, heldAt: 0,
+      mark: 'Example accounts, shown for this tour. ' + (own.length ? 'Your account is back when it ends.' : 'They go when it ends.'),
+      lead: 'These are example accounts, only for this tour. ' + (own.length ? 'Your own account is back when it ends. ' : 'They go when it ends. ') }
+    busy.clear()
+    Object.assign(find, { q: '', sort: 'order', filter: 'all', searchOpen: false })
+    collapsed.clear()
+    acEditing = false
+    state = exampleWorld(state, Date.now())
+    receivedAt = Date.now()
+    lastJson = ''
+    lastShape = ''
+    lastLive = null
+    cvEnd()
+    app.inert = true
+    swapping = true
+    try { renderSafely() } finally { swapping = false }
+    window.scrollTo(0, 0)
+  }
+
+  function leaveExamples() {
+    const e = ex
+    ex = null
+    app.inert = false
+    busy.clear()
+    if (e.held) {
+      state = e.held
+      receivedAt = e.heldAt
+      lastJson = ''
+      lastShape = ''
+    } else {
+      state = e.state
+      receivedAt = e.receivedAt
+      lastJson = e.lastJson
+      lastShape = e.lastShape
+      e.busy.forEach((k) => busy.add(k))
+    }
+    Object.assign(find, e.find)
+    collapsed.clear()
+    e.collapsed.forEach((k) => collapsed.add(k))
+    acEditing = e.acEditing
+    lastLive = null
+    cvEnd()
+    swapping = true
+    try { renderSafely() } finally { swapping = false }
+    window.scrollTo(0, e.scrollY)
+  }
 
   let tour = null
   let welcomed = false
@@ -2352,14 +2938,14 @@
     if (welcomed || !w || stack.length || menu) return
     welcomed = true
     const done = (toured) => send('welcomeDone', { kind: w.kind, version: w.version || null, toured })
-    const take = (steps) => { closeEdit(); done(true); setTimeout(() => startTour(steps), 180) }
+    const take = (steps, examples) => { closeEdit(); done(true); setTimeout(() => startTour(steps, examples), 180) }
     const skip = () => { closeEdit(); done(false) }
     const tid = uid()
     let box
     if (w.kind === 'update') {
       const items = Array.isArray(w.items) ? w.items : []
-      const steps = TOUR.filter((t) => items.some((i) => i.step === t.id))
-      box = h('div', { class: 'dialog welcome', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid },
+      const steps = TOUR_ALL.filter((t) => items.some((i) => i.step === t.id))
+      box = h('div', { class: 'dialog welcome welcome-update', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid },
         xBtn(skip),
         welcomeArt(),
         h('div', { class: 'welcome-badge', text: 'Updated to ' + (w.version || 'a new version') }),
@@ -2380,7 +2966,8 @@
         state.checklist ? h('div', { class: 'welcome-steps' }, h('div', { class: 'ws-title', text: 'Three steps to get going' }), checklistList(false)) : null,
         h('div', { class: 'actions' },
           h('button', { class: 'btn ghost', onclick: skip }, 'Skip'),
-          h('button', { class: 'btn primary', onclick: () => take(TOUR) }, 'Take the tour', h('span', { class: 'btn-note', text: '1 min' }))),
+          h('button', { class: 'btn primary', onclick: () => take(TOUR, true) }, 'Take the tour', h('span', { class: 'btn-note', text: '2 min' }))),
+        fewAccounts() ? h('p', { class: 'welcome-foot welcome-ex', text: 'The tour shows example accounts while it runs, so you can see each feature at work.' }) : null,
         h('p', { class: 'welcome-foot', text: 'You can take it later from the ⚙ menu.' }))
     }
     showDialog(box, { cancel: skip })
@@ -2388,7 +2975,7 @@
     if (first) first.focus()
   }
 
-  function startTour(steps) {
+  function startTour(steps, examples) {
     endTour()
     closeMenu(false)
     const layer = h('div', { class: 'tour', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Tour' })
@@ -2397,15 +2984,21 @@
     layer.append(spot, tip)
     document.body.append(layer)
     tour = { steps: steps.slice(), at: 0, layer, spot, tip }
+    if (examples === true && view !== 'log' && fewAccounts()) enterExamples()
     tourGo(0, 1)
   }
 
-  function tourTarget(step) {
-    const el = app.querySelector(step.sel)
-    if (!el) return null
-    const r = el.getBoundingClientRect()
-    return r.width && r.height ? el : null
+  function tourPlace(step) {
+    const places = [{ sel: step.sel, text: step.text }].concat(step.alt || [])
+    for (let k = 0; k < places.length; k++) {
+      const el = app.querySelector(places[k].sel)
+      if (!el) continue
+      const r = el.getBoundingClientRect()
+      if (r.width && r.height) return { el, text: (ex && k === 0 && step.id === 'cards' ? ex.lead : '') + places[k].text, second: k > 0 }
+    }
+    return null
   }
+  const tourTarget = (step) => { const p = tourPlace(step); return p ? p.el : null }
 
   function tourGo(i, dir) {
     if (!tour) return
@@ -2414,7 +3007,8 @@
     if (i >= tour.steps.length) { endTour(); return }
     if (i < 0) return
     tour.at = i
-    tourTarget(tour.steps[i]).scrollIntoView({ block: 'center', behavior: 'smooth' })
+    tour.side = null
+    tourTarget(tour.steps[i]).scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
     drawTip()
     placeTour()
     setTimeout(placeTour, 300)
@@ -2426,11 +3020,14 @@
     const n = shown.indexOf(t.steps[t.at]) + 1
     const last = !t.steps.slice(t.at + 1).some((s) => tourTarget(s))
     const step = t.steps[t.at]
+    const place = tourPlace(step)
+    t.shown = place.text
     t.tip.replaceChildren(
-      h('div', { class: 'tour-head' }, h('span', { class: 'tour-count', text: n + ' of ' + shown.length }),
+      h('div', { class: 'tour-head' }, h('span', { class: 'tour-meta' }, h('span', { class: 'tour-count', text: n + ' of ' + shown.length }),
+        ex ? h('span', { class: 'tour-ex', text: 'Example accounts' }) : null),
         h('button', { class: 'icon-btn', title: 'End the tour', 'aria-label': 'End the tour', onclick: endTour }, icon('x', 'sm'))),
       h('strong', { class: 'tour-title', text: step.title }),
-      h('p', { class: 'tour-text', text: step.text }),
+      h('p', { class: 'tour-text', text: place.text }),
       h('div', { class: 'tour-dots', 'aria-hidden': 'true' }, shown.map((s, k) => h('i', { class: k === n - 1 ? 'on' : null }))),
       h('div', { class: 'tour-actions' },
         n > 1 ? h('button', { class: 'btn ghost sm', onclick: () => tourGo(t.at - 1, -1) }, 'Back') : h('span'),
@@ -2441,9 +3038,10 @@
 
   function placeTour() {
     if (!tour) return
-    const el = tourTarget(tour.steps[tour.at])
-    if (!el) { tourGo(tour.at, 1); return }
-    const r = el.getBoundingClientRect()
+    const place = tourPlace(tour.steps[tour.at])
+    if (!place) { tourGo(tour.at, 1); return }
+    if (place.text !== tour.shown) drawTip()
+    const r = place.el.getBoundingClientRect()
     const pad = 6
     Object.assign(tour.spot.style, { left: (r.left - pad) + 'px', top: (r.top - pad) + 'px',
       width: (r.width + pad * 2) + 'px', height: (r.height + pad * 2) + 'px' })
@@ -2453,11 +3051,35 @@
     const w = Math.min(300, vw - 24)
     tip.style.width = w + 'px'
     const ht = tip.offsetHeight
-    const below = r.bottom + pad + 12
-    const top = below + ht <= vh - 8 ? below : Math.max(8, r.top - pad - 12 - ht)
-    const left = Math.max(12, Math.min(r.left + r.width / 2 - w / 2, vw - w - 12))
-    tip.style.left = left + 'px'
-    tip.style.top = top + 'px'
+    const gap = pad + 12
+    const spot = { left: r.left - pad, right: r.right + pad, top: r.top - pad, bottom: r.bottom + pad }
+    const at = {
+      below: { top: r.bottom + gap, left: r.left + r.width / 2 - w / 2 },
+      above: { top: r.top - gap - ht, left: r.left + r.width / 2 - w / 2 },
+      right: { top: r.top + r.height / 2 - ht / 2, left: spot.right + 12 },
+      left: { top: r.top + r.height / 2 - ht / 2, left: spot.left - 12 - w } }
+    const clear = (s) => {
+      const p = at[s]
+      const top = Math.max(8, Math.min(p.top, vh - ht - 8))
+      const left = Math.max(12, Math.min(p.left, vw - w - 12))
+      const apart = left + w <= spot.left || left >= spot.right || top + ht <= spot.top || top >= spot.bottom
+      return apart && Math.abs(top - p.top) < 1 + (s === 'right' || s === 'left' ? ht : 0) ? { top, left } : null
+    }
+    const order = ['below', 'above', 'right', 'left']
+    if (tour.side) order.unshift(tour.side)
+    let side = order.find((s) => clear(s))
+    if (!side) {
+      if (r.height + gap + ht + 24 <= vh && Math.abs(r.top - 14) > 1) {
+        const y = window.scrollY
+        window.scrollBy({ top: r.top - 14, behavior: 'instant' })
+        if (window.scrollY !== y) { placeTour(); return }
+      }
+      side = 'below'
+    }
+    tour.side = side
+    const spotAt = clear(side) || { top: Math.max(8, Math.min(at[side].top, vh - ht - 8)), left: Math.max(12, Math.min(at[side].left, vw - w - 12)) }
+    tip.style.left = spotAt.left + 'px'
+    tip.style.top = spotAt.top + 'px'
   }
 
   function endTour() {
@@ -2466,6 +3088,7 @@
     tour = null
     t.layer.classList.add('closing')
     setTimeout(() => t.layer.remove(), 150)
+    if (ex) leaveExamples()
   }
 
   window.addEventListener('resize', () => placeTour())
@@ -2604,7 +3227,7 @@
   let away = null
   let awayDots = null
 
-  const LOG_FILTERS = [['all', 'Everything'], ['auto', 'Automatic only'], ['switch', 'Switches'], ['chat', 'Chats'], ['phone', 'From your phone']]
+  const LOG_FILTERS = [['all', 'Everything'], ['auto', 'Automatic only'], ['switch', 'Switches'], ['chat', 'Chats'], ['phone', 'From another device']]
   const LIMIT_WORDS = { session: '5-hour limit', weekly: 'weekly limit', model: 'weekly limit for that model' }
   const txt = (v) => (typeof v === 'string' ? v : '')
   const qt = (t) => '“' + txt(t || 'a chat') + '”'
@@ -2715,13 +3338,13 @@
       }
       case 'phone':
         r.group = 'phone'; r.ic = 'phone'
-        r.title = (e.count > 1 ? plural(e.count, 'message', 'messages') + ' from your phone went to ' : 'A message from your phone went to ') + qt(e.chat) + '.'
+        r.title = (e.count > 1 ? plural(e.count, 'message', 'messages') + ' from another device went to ' : 'A message from another device went to ') + qt(e.chat) + '.'
         if (e.count > 1 && e.until) r.why = 'Between ' + timeOnly(e.at) + ' and ' + timeOnly(e.until) + '.'
         if (e.preview) r.sub = '“' + txt(e.preview) + '”'
         break
       case 'phonestart':
         r.group = 'phone'; r.ic = 'phone'
-        r.title = 'A chat was started from your phone: ' + qt(e.chat) + '.'
+        r.title = 'A chat was started from another device: ' + qt(e.chat) + '.'
         r.why = 'It runs on ' + who(e, 'accountLabel') + '.'
         break
       case 'keepalive':
@@ -2855,7 +3478,7 @@
     const body = []
     if (!all.length && !(logBox && logBox.asking)) {
       body.push(h('div', { class: 'empty lg-empty' }, icon('history'), h('strong', { text: 'Nothing here yet' }),
-        h('span', { text: 'When Switcher switches your account, a chat stops at a limit and carries on, or a message comes from your phone, it shows up here.' })))
+        h('span', { text: 'When Switcher switches your account, a chat stops at a limit and carries on, or a message comes from another device, it shows up here.' })))
     } else if (!all.length) {
       body.push(h('div', { class: 'empty lg-empty', text: 'Loading…' }))
     } else if (!list.length) {
@@ -2916,8 +3539,8 @@
     const phs = es.filter((e) => e.kind === 'phonestart')
     if (phn || phs.length) {
       const pc = chatsOf(ph)
-      lines.push({ text: [phn ? plural(phn, 'message', 'messages') + ' came from your phone' + (pc.length > 1 ? ', in ' + pc.length + ' chats' : '') : '',
-        phs.length ? plural(phs.length, 'chat was', 'chats were') + ' started from your phone' : ''].filter(Boolean).join('. ') + '.' })
+      lines.push({ text: [phn ? plural(phn, 'message', 'messages') + ' came from another device' + (pc.length > 1 ? ', in ' + pc.length + ' chats' : '') : '',
+        phs.length ? plural(phs.length, 'chat was', 'chats were') + ' started from another device' : ''].filter(Boolean).join('. ') + '.' })
     }
     const ka = es.filter((e) => e.kind === 'keepalive' && e.ok).length
     if (ka) lines.push({ text: 'Keep alive started ' + plural(ka, 'new 5-hour window', 'new 5-hour windows') + '.' })
@@ -2932,7 +3555,7 @@
   }
 
   function awayNotice() {
-    if (!away || away.hidden) return null
+    if (ex || !away || away.hidden) return null
     const lines = awayLines(away)
     const dur = span(Math.max(1, (away.to || now()) - away.from))
     const done = (open, dismissed) => {
@@ -2971,7 +3594,7 @@
     away = a && Array.isArray(a.entries) && typeof a.from === 'number' ? { from: a.from, to: typeof a.to === 'number' ? a.to : null, entries: a.entries.filter((e) => e && typeof e.at === 'number'), hidden: false } : null
     awayDots = away ? away.from : null
     if (open === true && away) { away.hidden = true; if (view !== 'log') { openLog(); return } }
-    if (rendered && !stack.length) renderSafely()
+    if (rendered && !stack.length && !ex) renderSafely()
   }
 
   function logButton() {
@@ -2992,15 +3615,21 @@
     const accounts = s.accounts || []
     if (view === 'log') { drawLog(); return }
 
+    const remote = remoteButton()
+    const quietRemote = !!remote && !remote.classList.contains('remote')
     const toolbar = h('div', { class: 'toolbar' },
-      h('button', { class: 'btn ghost icon-only', disabled: updating || null, 'data-fk': 'update', title: updating ? 'Updating…' : 'Update usage',
-        'aria-label': updating ? 'Updating…' : 'Update usage', onclick: () => send('update', null, 'update') },
-      icon('refresh', updating ? 'sm spin' : 'sm')),
-      h('button', { class: 'btn primary', 'data-fk': 'add', onclick: () => send('add') }, icon('plus', 'sm'), 'Add account'),
-      logButton(),
-      phoneButton(),
-      h('button', { class: 'btn ghost icon-only', 'data-menu': 'settings:x', title: 'Settings', 'aria-label': 'Settings',
-        'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => toggleMenu('settings', 'x', e.currentTarget, e) }, icon('gear', 'sm')))
+      h('div', { class: 'tb-main' },
+        quietRemote ? null : remote,
+        h('button', { class: 'btn primary', 'data-fk': 'add', title: 'Add account', 'aria-label': 'Add account', onclick: () => send('add') }, icon('plus', 'sm'),
+          h('span', { class: 'tb-long', text: 'Add account' }), h('span', { class: 'tb-short', text: 'Account' }))),
+      h('div', { class: 'tb-tools' },
+        h('button', { class: 'btn ghost icon-only', disabled: updating || null, 'data-fk': 'update', title: updating ? 'Updating…' : 'Update usage',
+          'aria-label': updating ? 'Updating…' : 'Update usage', onclick: () => send('update', null, 'update') },
+        icon('refresh', updating ? 'sm spin' : 'sm')),
+        logButton(),
+        quietRemote ? remote : null,
+        h('button', { class: 'btn ghost icon-only', 'data-menu': 'settings:x', title: 'Settings', 'aria-label': 'Settings',
+          'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => toggleMenu('settings', 'x', e.currentTarget, e) }, icon('gear', 'sm'))))
 
     const page = [
       SIDEBAR
@@ -3017,7 +3646,7 @@
         h('div', { class: 'section-head' },
           h('h2', { text: 'Accounts' }),
           s.tracking ? null : h('span', { class: 'note', text: 'Usage tracking is off' }),
-          null),
+          ex ? h('span', { class: 'ex-mark', text: ex.mark }) : null),
         accounts.length
           ? [tools(accounts), results()]
           : h('div', { class: 'empty' }, h('strong', { text: 'No saved accounts yet' }),
@@ -3091,10 +3720,12 @@
       return
     }
     if (tour && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { tourGo(tour.at + (e.key === 'ArrowRight' ? 1 : -1)); return }
+    if (tour && e.key === 'Tab') { trapTab(tour.tip, e); return }
     if (stack.length && !tour) {
       const top = stack[stack.length - 1]
       if (e.key === 'Enter' && !e.defaultPrevented && !e.isComposing && top.box.contains(e.target)) {
         if (e.target.closest('button, a, summary, select, textarea')) return
+        if (e.target.matches('input[type="checkbox"], input[type="radio"]')) { e.preventDefault(); e.target.click(); return }
         const main = top.box.querySelector('.actions .btn.primary')
         if (main && !main.disabled) { e.preventDefault(); main.click() }
         return
@@ -3110,6 +3741,8 @@
     e.preventDefault()
     items[(go + items.length) % items.length].focus()
   })
+  document.addEventListener('visibilitychange', () => { if (document.hidden && ex) endTour() })
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && remotePop && stack.includes(remotePop)) send('remoteOpen') })
   window.addEventListener('resize', () => { cvEnd(); place(); fitBadges(); const top = stack[stack.length - 1]; if (top) fitActions(top.box) })
   window.addEventListener('scroll', () => place(), { passive: true })
 
@@ -3117,11 +3750,14 @@
     const msg = e.data
     if (msg && msg.type === 'note') { showNote(msg); return }
     if (msg && msg.type === 'noteDone') { dropNote(msg.id); return }
-    if (msg && msg.type === 'ask') { showAsk(msg.id, msg.spec); return }
+    if (msg && msg.type === 'ask') { if (ex) endTour(); showAsk(msg.id, msg.spec); return }
     if (msg && msg.type === 'log') { gotLog(msg); return }
-    if (msg && msg.type === 'away') { gotAway(msg.away, msg.open === true); return }
+    if (msg && msg.type === 'away') { if (ex && msg.open === true) endTour(); gotAway(msg.away, msg.open === true); return }
     if (msg && msg.type === 'askDone') { const p = askPop(msg.id); if (p) settle(p, false); return }
+    if (msg && msg.type === 'remote') { gotRemote(msg.remote, typeof msg.open === 'string' && msg.open !== ''); return }
     if (!msg || msg.type !== 'state') return
+    if (msg.state && msg.state.remote && typeof msg.state.remote === 'object') remoteNow = msg.state.remote
+    if (ex) { ex.held = msg.state; ex.heldAt = Date.now(); return }
     const json = JSON.stringify(Object.assign({}, msg.state, { now: 0 }))
     const same = json === lastJson && !busy.size
     state = msg.state

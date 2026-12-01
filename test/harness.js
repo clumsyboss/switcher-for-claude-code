@@ -113,7 +113,10 @@ const vscode = {
   },
   commands: {
     registerCommand: (id, fn) => { registered[id] = fn; return { dispose() {} } },
-    executeCommand: async (id, ...args) => { executed.push({ id, args }) },
+    executeCommand: async (id, ...args) => {
+      if (id === 'awaydesk.remoteAccess') throw new Error('command \'' + id + '\' not found')
+      executed.push({ id, args })
+    },
   },
   workspace: {
     getConfiguration: (section) => ({
@@ -2170,58 +2173,17 @@ async function main() {
         JSON.parse(fs.readFileSync(updFile, 'utf8')).seen === '1.4.0')
     }
 
-    console.log('\n-- 1.5.4: the phone button --')
+    console.log('\n-- the 1.5.4 page\'s phone button is gone --')
     {
-      const awFile = path.join(TEST_ROOT, 'awaydesk.json')
-      fs.rmSync(awFile, { force: true })
-      ext._test.clearPhoneMemory()
-      const asked = []
-      let listedNow = false
-      ext._test.setPhoneRequest(async (o) => { asked.push(o); return listedNow ? { status: 200, body: JSON.stringify({ results: [{ extensions: [{ publisher: { publisherName: 'clumsyboss' }, extensionName: 'awaydesk' }] }] }) }
-        : { status: 200, body: JSON.stringify({ results: [{ extensions: [] }] }) } })
-      ext._test.setPhonePlatform('win32', 'Visual Studio Code')
-      const mode = () => ext._test.pageState().phone
-      check('the page always gets the phone state, and building it asks nothing', mode() && mode().mode === 'soon' && asked.length === 0, JSON.stringify(mode()))
-      await ext._test.onPageMessage({ type: 'phoneOpen' })
-      check('opening the pop-up on Windows asks the Marketplace once; not in it yet is Coming soon', asked.length === 1 && asked[0].store === 'marketplace' && mode().mode === 'soon' && mode().checking === false)
-      await ext._test.onPageMessage({ type: 'phoneOpen' })
-      check('a second opening the same day asks nothing', asked.length === 1)
       const ranBefore = executed.length
+      await ext._test.onPageMessage({ type: 'phoneOpen' })
       await ext._test.onPageMessage({ type: 'phoneAction' })
-      check('Coming soon has no action: nothing runs', executed.length === ranBefore)
-      listedNow = true
-      fs.rmSync(awFile, { force: true })
-      ext._test.clearPhoneMemory()
-      await ext._test.onPageMessage({ type: 'phoneOpen' })
-      check('once the store has it, the pop-up offers Get Awaydesk', mode().mode === 'get', JSON.stringify(mode()))
-      await ext._test.onPageMessage({ type: 'phoneAction' })
-      check('Get Awaydesk opens it in the Extensions view', executed.slice(-1)[0].id === 'extension.open' && executed.slice(-1)[0].args[0] === 'clumsyboss.awaydesk', JSON.stringify(executed.slice(-1)))
-      settings.claudeswitcher.checkForUpdates = false
-      check('with Check for Updates off, even a saved "in the store" says Coming soon', mode().mode === 'soon')
-      fs.rmSync(awFile, { force: true })
-      ext._test.clearPhoneMemory()
-      const askedBefore = asked.length
-      await ext._test.onPageMessage({ type: 'phoneOpen' })
-      check('and nothing is asked', asked.length === askedBefore)
-      delete settings.claudeswitcher.checkForUpdates
-      vscode.extensions = { getExtension: (id) => (id === 'clumsyboss.awaydesk' ? { id } : undefined) }
-      check('with Awaydesk installed the pop-up offers Connect a phone', mode().mode === 'connect')
-      await ext._test.onPageMessage({ type: 'phoneAction' })
-      check('and it runs awaydesk.pair', executed.slice(-1)[0].id === 'awaydesk.pair', JSON.stringify(executed.slice(-1)))
-      delete vscode.extensions
-      ext._test.setPhonePlatform('darwin', 'Cursor')
-      fs.rmSync(awFile, { force: true })
-      ext._test.clearPhoneMemory()
-      const askedMac = asked.length
-      await ext._test.onPageMessage({ type: 'phoneOpen' })
-      check('on a Mac it says Coming to Mac and Linux later, and asks no store', mode().mode === 'other' && asked.length === askedMac)
-      ext._test.setPhonePlatform('win32', 'Cursor')
-      await ext._test.onPageMessage({ type: 'phoneOpen' })
-      check('Cursor asks Open VSX, not the Marketplace', asked.slice(-1)[0].store === 'openvsx')
-      ext._test.setPhonePlatform(null, null)
-      ext._test.setPhoneRequest(null)
-      fs.rmSync(awFile, { force: true })
+      check('its messages run nothing', executed.length === ranBefore)
+      check('the page state carries remote, and no phone', !('phone' in ext._test.pageState()) && 'remote' in ext._test.pageState())
     }
+
+    console.log('\n-- Remote access: the wiring to Awaydesk --')
+    await remoteWiring(remembered)
 
     console.log('\n-- 1.4: switching to another organization --')
     const card = (n) => ext._test.pageState().accounts.find((a) => a.name === n)
@@ -2652,7 +2614,7 @@ async function main() {
         res && res.ok === true && res.state === 'reopened' && pinOf() === 'dana' && opened() === 1, JSON.stringify(res))
       check('the result says so in plain words', res && res.text.includes('"' + longTitle + '" is pinned to') && res.text.includes('reopened on it'), res && res.text)
       check('the wrapper\'s list has the pin', wrapperList().split(/\r?\n/).includes('chat\t' + CHAT + '\tdana'))
-      check('the window tells the user it came from the phone', messages.slice(before).some((m) => m.includes('Pinned "' + longTitle + '" to') && m.includes('from your phone.')),
+      check('the window tells the user it came from the phone', messages.slice(before).some((m) => m.includes('Pinned "' + longTitle + '" to') && m.includes('from another device.')),
         messages.slice(before).join(' / '))
       check('the request and its claim are gone, only the result is left', reqFiles().filter((f) => !f.startsWith('.alive-')).join() === rq.id + '.result.json', reqFiles().join())
 
@@ -2766,7 +2728,7 @@ async function main() {
       res = reqLib.result(TEST_ROOT, rq.id)
       check('Unpin from the phone: unpinned and reopened', res && res.ok === true && res.state === 'unpinned' && pinOf() === null && opened() === 1 &&
         res.text.includes('reopened on ' + activeLabel + '.'), JSON.stringify(res))
-      check('and the window says "Unpinned ... from your phone."', messages.slice(before).some((m) => m.includes('Unpinned "' + longTitle + '" from your phone.')))
+      check('and the window says "Unpinned ... from another device."', messages.slice(before).some((m) => m.includes('Unpinned "' + longTitle + '" from another device.')))
       check('the wrapper\'s list drops it', !wrapperList().includes(CHAT))
       rq = reqLib.submit(TEST_ROOT, { kind: 'unpinChat', sessionId: CHAT })
       await ext._test.requestsTick()
@@ -3532,11 +3494,191 @@ async function main() {
     vscode.workspace.workspaceFolders = []
   }
 
+  console.log('\n-- a window closing writes the activity log entries it still holds --')
+  {
+    const cp = require('child_process')
+    const locksLib = require('../lib/locks.js')
+    const logRoot = store.getRoot(vscode)
+    const lf = locksLib.lockPath(logRoot, 'activity')
+    fs.mkdirSync(path.dirname(lf), { recursive: true })
+    const kid = cp.spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], { stdio: 'ignore' })
+    fs.writeFileSync(lf, JSON.stringify({ pid: kid.pid, token: 'x', at: Date.now() }))
+    const mark = 'closing-' + Date.now()
+    const id = actLib.record(logRoot, { kind: 'lastday', accountLabel: mark }, { key: mark })
+    const has = () => actLib.list(logRoot, { limit: 500 }).entries.some((e) => e.accountLabel === mark)
+    check('with the lock busy the entry is held, not written', id === null && !has())
+    fs.rmSync(lf, { force: true })
+    kid.kill()
+    const took0 = Date.now()
+    await ext.deactivate()
+    check('deactivate writes it, right after a miss (the two second pause does not stop it)', has() && Date.now() - took0 < 1500)
+    const kid2 = cp.spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], { stdio: 'ignore' })
+    fs.writeFileSync(lf, JSON.stringify({ pid: kid2.pid, token: 'x', at: Date.now() }))
+    actLib.record(logRoot, { kind: 'lastday', accountLabel: mark + 'b' }, { key: mark + 'b' })
+    const t1 = Date.now()
+    let threw = null
+    try { await ext.deactivate() } catch (e) { threw = e }
+    const took = Date.now() - t1
+    check('with the lock still busy, deactivate gives up after about a second and never throws', !threw && took < 2500, took + ' ms ' + (threw && threw.message))
+    fs.rmSync(lf, { force: true })
+    kid2.kill()
+  }
+
   console.log('\n===== ' + pass + ' passed, ' + fail + ' failed =====')
   fs.rmSync(TEST_ROOT, { recursive: true, force: true })
   fs.rmSync(FAKE_HOME, { recursive: true, force: true })
   fs.rmSync(TEST_ROOT + '-vscode', { recursive: true, force: true })
   process.exit(fail ? 1 : 0)
+}
+
+async function remoteWiring(remembered) {
+  const contract = require('../lib/remote-contract')
+  const { createEngine, resolveVectors, answerMatches } = require('./remote-engine')
+  const V = resolveVectors(JSON.parse(fs.readFileSync(path.join(__dirname, 'remote-vectors.json'), 'utf8')))
+  const cmd = registered[contract.COMMANDS.switcher]
+  check('the hidden command is registered', typeof cmd === 'function')
+  const engine = createEngine({ state: V.states['ready-devices'], now: () => V.now, push: (st) => cmd(contract.request('changed', { state: st })) })
+  const exWas = vscode.commands.executeCommand
+  const whereWas = settings.claudeswitcher.accountsView
+  let answering = true
+  vscode.commands.executeCommand = async (id, ...args) => {
+    executed.push({ id, args })
+    if (id === contract.COMMANDS.awaydesk) {
+      if (!answering) throw new Error('command \'' + id + '\' not found')
+      return engine.handle(args[0])
+    }
+    return undefined
+  }
+  vscode.extensions = { getExtension: (id) => (id === 'clumsyboss.awaydesk' ? { id } : undefined), onDidChange: () => ({ dispose() {} }) }
+  settings.claudeswitcher.accountsView = 'tab'
+  remembered.delete('claudeswitcher.remoteOpenedOnInstall')
+  ext._test.resetRemote()
+  ext._test.setRemotePlatform('win32')
+  try {
+    const opened = await cmd(contract.request('open', { reason: 'command' }))
+    check('open: the Accounts page is shown', opened && opened.opened === true && panels.some((p) => p.visible && p.webview.handler))
+    const tab = [...panels].reverse().find((p) => p.visible && p.webview.handler)
+    const posts = (n) => tab.webview.posted.slice(n)
+    check('the pop-up is not asked for before the page is ready', !tab.webview.posted.some((m) => m.type === 'remote' && m.open))
+    let n = tab.webview.posted.length
+    await tab.webview.handler({ type: 'ready' })
+    const afterReady = posts(n)
+    const firstRemote = afterReady.findIndex((m) => m.type === 'remote')
+    check('ready: the remote state goes to the page always, before the whole state', firstRemote >= 0 && firstRemote < afterReady.findIndex((m) => m.type === 'state'))
+    check('then the page is told to open the pop-up, once', afterReady.filter((m) => m.type === 'remote' && m.open === 'command').length === 1, JSON.stringify(afterReady.map((m) => m.type + (m.open || ''))))
+    const r = afterReady.filter((m) => m.type === 'remote').pop().remote
+    check('the remote state: Awaydesk\'s state with the engine and the words', r.engine === 'ready' && r.platform === 'windows' && r.devices.length === 2 && /^Connected /.test(r.devices[0].when))
+    check('and the whole state carries it too', ext._test.pageState().remote && ext._test.pageState().remote.engine === 'ready')
+    n = tab.webview.posted.length
+    await tab.webview.handler({ type: 'ready' })
+    check('a second ready posts it again, though nothing changed', posts(n).some((m) => m.type === 'remote') && !posts(n).some((m) => m.open))
+
+    for (const v of V.switcher) {
+      await ext._test.freshRemoteOpen(!!(v.given && v.given.openedOnInstall))
+      const a = await cmd(JSON.parse(JSON.stringify(v.request)))
+      check('the Switcher answers "' + v.name + '" as the examples say', answerMatches(a, v.answer, v.free), JSON.stringify(a))
+    }
+    await ext._test.freshRemoteOpen(false)
+    await cmd(contract.request('open', { reason: 'installed' }))
+    check('open for "installed" is marked done for this PC', remembered.get('claudeswitcher.remoteOpenedOnInstall') === true)
+
+    let clockAt = V.now
+    ext._test.setRemoteClock(() => clockAt)
+    await ext._test.freshRemoteOpen(true)
+    const openCmd = () => cmd(contract.request('open', { reason: 'command' }))
+    n = tab.webview.posted.length
+    check('open from a command: granted', (await openCmd()).opened === true)
+    await tab.webview.handler({ type: 'ready' })
+    clockAt += 4999
+    check('a second open within 5 seconds: refused, nothing moves', (await openCmd()).opened === false &&
+      posts(n).filter((m) => m.type === 'remote' && m.open).length === 1)
+    clockAt += 1
+    await tab.webview.handler({ type: 'remoteOpen' })
+    check('while the pop-up is open: refused', (await openCmd()).opened === false)
+    await tab.webview.handler({ type: 'remoteClose' })
+    check('after it closed, 5 seconds on: granted again', (await openCmd()).opened === true)
+    await ext._test.freshRemoteOpen(true)
+    ext._test.setRemoteClock(null)
+
+    n = tab.webview.posted.length
+    const statesBefore = tab.webview.posted.filter((m) => m.type === 'state').length
+    await tab.webview.handler({ type: 'remoteOpen' })
+    check('remoteOpen: Awaydesk is told to watch', engine.watching() === true)
+    check('and the page gets the remote state, not the whole state', posts(n).some((m) => m.type === 'remote') && tab.webview.posted.filter((m) => m.type === 'state').length === statesBefore)
+    const actsBefore = engine.acts().length
+    await tab.webview.handler({ type: 'remoteRemove', id: 'dev-1' })
+    await tab.webview.handler({ type: 'remoteAccess', on: false })
+    await tab.webview.handler({ type: 'remoteDisable', deleteRecord: false })
+    const acts = engine.log.filter((x) => x && x.op === 'act').slice(actsBefore)
+    check('the page\'s messages reach Awaydesk as { op: act, action, args }', JSON.stringify(acts.map((x) => [x.action, x.args])) ===
+      JSON.stringify([['remove', { id: 'dev-1' }], ['access', { on: false }], ['disable', { deleteRecord: false }]]), JSON.stringify(acts))
+    const logBefore = engine.log.length
+    for (const m of [{ type: 'remoteRemove', id: 5 }, { type: 'remoteRemove', id: 'dev-2', name: 'x' }, { type: 'remoteAccess', on: 'off' }, { type: 'remoteStart', extra: 1 },
+      { type: 'remoteDisable' }, { type: 'remoteReset', id: 'x'.repeat(100000) }, { type: 'remoteFormat' }, { type: 'remoteRemove', id: 'dev-404' }]) await tab.webview.handler(m)
+    check('wrong types, extra fields, huge strings and unknown messages reach nothing', engine.log.length === logBefore, JSON.stringify(engine.log.slice(logBefore)))
+    n = tab.webview.posted.length
+    const statesAsked = engine.ops().filter((op) => op === 'state').length
+    engine.finish()
+    for (let i = 0; i < 5; i++) await new Promise((res) => setImmediate(res))
+    await ext._test.remote().idle()
+    check('Awaydesk\'s push (changed): the Switcher asks for the state and the page gets that as a remote message',
+      engine.ops().filter((op) => op === 'state').length > statesAsked && posts(n).some((m) => m.type === 'remote' && m.remote.stage === 'disabled'))
+    await tab.webview.handler({ type: 'remoteClose' })
+    check('remoteClose ends the watch', engine.watching() === false)
+
+    const visFns = []
+    const goneFns = []
+    const side = { visible: true, webview: mockWebview(),
+      onDidChangeVisibility: (fn) => { visFns.push(fn); return { dispose() {} } }, onDidDispose: (fn) => { goneFns.push(fn); return { dispose() {} } } }
+    viewProvider.provider.resolveWebviewView(side)
+    await side.webview.handler({ type: 'ready' })
+    await side.webview.handler({ type: 'remoteOpen' })
+    check('the sidebar opens it: watching', engine.watching() === true)
+    side.visible = false
+    visFns.forEach((f) => f())
+    await new Promise((res) => setImmediate(res))
+    check('the sidebar hidden: the watch ends', engine.watching() === false)
+    side.visible = true
+    visFns.forEach((f) => f())
+    for (let i = 0; i < 5; i++) await new Promise((res) => setImmediate(res))
+    check('the sidebar shown again with its pop-up still open: watched again', engine.watching() === true)
+    await side.webview.handler({ type: 'remoteOpen' })
+    goneFns.forEach((f) => f())
+    await new Promise((res) => setImmediate(res))
+    check('the sidebar closed: the watch ends', engine.watching() === false)
+
+    vscode.extensions = { getExtension: () => undefined, onDidChange: () => ({ dispose() {} }) }
+    ext._test.resetRemote()
+    ext._test.setRemotePlatform('linux')
+    ext._test.setRemoteWindow('wsl')
+    await tab.webview.handler({ type: 'remoteOpen' })
+    const inWsl = ext._test.pageState().remote
+    check('a WSL window: getExtension sees nothing, Awaydesk\'s hello answers: ready on Windows', inWsl.engine === 'ready' && inWsl.platform === 'windows' && engine.watching() === true,
+      JSON.stringify({ engine: inWsl.engine, platform: inWsl.platform }))
+    await tab.webview.handler({ type: 'remoteClose' })
+    ext._test.setRemoteWindow(undefined)
+
+    delete vscode.extensions
+    answering = false
+    ext._test.resetRemote()
+    ext._test.setRemotePlatform('darwin')
+    const ranBefore = executed.length
+    await tab.webview.handler({ type: 'remoteOpen' })
+    await tab.webview.handler({ type: 'remoteStart' })
+    const ran = executed.slice(ranBefore)
+    check('on a Mac without Awaydesk only hello is asked, nothing installed, and the state says platform other',
+      ran.every((e) => e.id === contract.COMMANDS.awaydesk && e.args[0].op === 'hello') && ext._test.pageState().remote.platform === 'other', JSON.stringify(ran))
+    ext._test.setRemotePlatform('win32')
+    check('on Windows without Awaydesk the state draws Welcome', ext._test.pageState().remote.engine === 'missing' && ext._test.pageState().remote.stage === 'new')
+  } finally {
+    ext._test.setRemoteWindow(undefined)
+    vscode.commands.executeCommand = exWas
+    delete vscode.extensions
+    if (whereWas === undefined) delete settings.claudeswitcher.accountsView
+    else settings.claudeswitcher.accountsView = whereWas
+    ext._test.resetRemote()
+    ext._test.setRemotePlatform(null)
+  }
 }
 
 main().catch((e) => { console.error('HARNESS ERROR:', e); process.exit(1) })
