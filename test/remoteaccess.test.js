@@ -72,7 +72,8 @@ function world(o) {
   const lines = []
   let commandThere = opt.command !== false
   let answersElsewhere = !!(opt.elsewhere && opt.installed)
-  let install = opt.install || 'ok'
+  let installs = Array.isArray(opt.install) ? opt.install.slice() : (opt.install || 'ok')
+  const installAt = []
   let ctl = null
   const engine = createEngine(Object.assign({ state: V.states.new, now: () => V.now, push: (st) => { if (ctl && commandThere) ctl.changed({ v: 1, op: 'changed', state: st }) } }, opt.engine || {}))
   const fire = () => { for (const f of [...changeFns]) f() }
@@ -85,6 +86,10 @@ function world(o) {
     execute: async (id, ...args) => {
       executed.push({ id, args: JSON.parse(JSON.stringify(args)) })
       if (id === ra.INSTALL_COMMAND) {
+        installAt.push(clock.now())
+        const install = Array.isArray(installs) ? (installs.length > 1 ? installs.shift() : installs[0]) : installs
+        if (install === 'fetch') throw new Error('Failed to fetch')
+        if (install === 'failButThere') { commandThere = true; clock.timers.set(appearNow, 20); throw new Error('Failed to fetch') }
         if (install === 'notListed') throw new Error('Extension \'' + args[0] + '\' not found.')
         if (install === 'fail') throw new Error('Failed to download the extension: connection reset.')
         if (install === 'hang') return new Promise(() => {})
@@ -108,6 +113,7 @@ function world(o) {
     log: (l) => lines.push(l),
   }
   if (opt.mine) deps.mine = opt.mine
+  if (opt.limits) deps.limits = opt.limits
   const raw = ra.create(deps)
   ctl = Object.assign({}, raw)
   for (const k of ['look', 'start', 'act', 'page', 'open', 'close', 'hide', 'show', 'ready', 'dispose', 'idle']) {
@@ -119,7 +125,8 @@ function world(o) {
     calls: () => executed.filter((e) => e.id === contract.COMMANDS.awaydesk).map((e) => e.args[0]),
     installs: () => executed.filter((e) => e.id === ra.INSTALL_COMMAND).map((e) => e.args[0]),
     reloads: () => executed.filter((e) => e.id === ra.RELOAD_COMMAND),
-    setInstall: (m) => { install = m },
+    setInstall: (m) => { installs = Array.isArray(m) ? m.slice() : m },
+    installAt: () => installAt.slice(),
     setCommand: (on) => { commandThere = on },
     uninstall: () => { delete exts[ra.AWAYDESK_ID]; fire() },
     last: () => pushed[pushed.length - 1],
@@ -422,6 +429,128 @@ async function main() {
     const w = world({ install: 'never' })
     await w.ctl.page({ type: 'remoteStart' })
     check('installed, but it never shows up in this window: reload', w.ctl.state().engine === 'reload')
+  }
+
+  console.log('\n-- a failed install is tried again by itself, before anything is said --')
+  const quiet = (w) => w.pushed.every((x) => x.engine !== 'failed' && !x.say)
+  const gaps = (w) => w.installAt().map((t, i, all) => (i ? t - all[i - 1] : 0))
+  check('the pauses are 1, 3, 6, 10 and 15 seconds, as a limit tests can change', same(LIMITS.retry, [1000, 3000, 6000, 10000, 15000]))
+  {
+    const w = world({ install: ['fetch', 'ok'] })
+    await w.ctl.page({ type: 'remoteStart' })
+    const s = w.ctl.state()
+    check('the editor fails once with "Failed to fetch", then works: one press ends ready, the install command was called twice',
+      s.engine === 'ready' && s.firstTime && same(w.installs(), [ra.AWAYDESK_ID, ra.AWAYDESK_ID]), JSON.stringify([s.engine, w.installs().length]))
+    check('and no state pushed in between said failed or carried a sentence', quiet(w) && w.pushed.some((x) => x.engine === 'installing'), JSON.stringify(w.pushed.map((x) => x.engine)))
+    check('the failed try is in the log, with a few words saying it is tried again', w.lines.some((l) => /install .*Failed to fetch.*tried again/.test(l)) && !w.lines.some((l) => /[A-Za-z]:\\/.test(l)), w.lines.join(' | '))
+  }
+  {
+    const w = world({ install: ['fetch', 'fetch', 'fetch', 'ok'] })
+    await w.ctl.page({ type: 'remoteStart' })
+    check('it fails three times, then works: four calls, ends ready', w.installs().length === 4 && w.ctl.state().engine === 'ready' && quiet(w), String(w.installs().length))
+    check('the pauses between the four tries were 1, 3 and 6 seconds on the clock', same(gaps(w), [0, 1000, 3000, 6000]), JSON.stringify(gaps(w)))
+  }
+  {
+    const w = world({ install: ['fetch', 'fetch', 'fetch', 'fetch', 'fetch', 'ok'] })
+    await w.ctl.page({ type: 'remoteStart' })
+    check('it fails five times, then works: six calls, ends ready, nothing failed said on the way', w.installs().length === 6 && w.ctl.state().engine === 'ready' && quiet(w), String(w.installs().length))
+    check('the five pauses were 1, 3, 6, 10 and 15 seconds on the clock', same(gaps(w), [0, 1000, 3000, 6000, 10000, 15000]), JSON.stringify(gaps(w)))
+  }
+  {
+    const w = world({ install: 'fetch' })
+    const p = w.raw.page({ type: 'remoteStart' })
+    await w.clock.advance(LIMITS.slow - 1)
+    check('every try fails at once: just before 30 seconds it is still the install step, not slow, five tries made', w.ctl.state().engine === 'installing' && w.ctl.state().setup.slow === false && w.installs().length === 5, String(w.installs().length))
+    await w.clock.advance(2)
+    check('30 seconds after the first try the state pushed says slow, while it waits for the sixth try', w.last().engine === 'installing' && w.last().setup.slow === true && w.installs().length === 5 && quiet(w), JSON.stringify(w.last().setup))
+    await w.clock.run(p)
+    check('then the sixth try fails and the failed screen comes', w.installs().length === 6 && w.ctl.state().engine === 'failed')
+  }
+  {
+    const w = world({ install: 'fetch', limits: { retry: [10, 20] } })
+    await w.ctl.page({ type: 'remoteStart' })
+    check('the pauses come from the limits, so a test can change them: two pauses, three tries', same(gaps(w), [0, 10, 20]) && w.ctl.state().engine === 'failed')
+  }
+  {
+    const w = world({ install: 'fail' })
+    await w.ctl.page({ type: 'remoteStart' })
+    const s = w.ctl.state()
+    check('it always fails: six calls, then the failed screen with the last words and Try again',
+      w.installs().length === 6 && s.engine === 'failed' && s.say.title === ra.SAY.failed.title && s.say.words === 'Failed to download the extension: connection reset.' && s.say.button === 'Try again', String(w.installs().length))
+    check('and only now was failed shown', w.pushed.filter((x) => x.engine === 'failed').length >= 1 && w.pushed.slice(0, w.pushed.findIndex((x) => x.engine === 'failed')).every((x) => !x.say))
+    await w.ctl.page({ type: 'remoteStart' })
+    check('Try again starts the same round anew: six more calls', w.installs().length === 12 && w.ctl.state().engine === 'failed', String(w.installs().length))
+  }
+  {
+    const w = world({ install: ['fetch', 'fetch', 'fetch', 'fetch', 'fetch', 'fail'] })
+    await w.ctl.page({ type: 'remoteStart' })
+    check('the words shown are those of the last failure, not the first', w.installs().length === 6 && w.ctl.state().say.words === 'Failed to download the extension: connection reset.', w.ctl.state().say && w.ctl.state().say.words)
+  }
+  {
+    const w = world({ install: 'notListed' })
+    const t0 = w.clock.now()
+    await w.ctl.page({ type: 'remoteStart' })
+    check('not in the store: one call, no pause, the screen as before', w.installs().length === 1 && w.clock.now() === t0 && w.ctl.state().engine === 'notListed' && w.ctl.state().say.text === ra.SAY.notListed.text)
+  }
+  {
+    const w = world({ install: 'hang' })
+    await w.ctl.page({ type: 'remoteStart' })
+    const s = w.ctl.state()
+    check('a try that ran into its time limit: one call, the time-limit screen as before', w.installs().length === 1 && s.engine === 'failed' && s.say.title === ra.SAY.timedOut.title && s.say.button === 'Try again', String(w.installs().length))
+    check('and it waited the 180 seconds once, no more', w.clock.now() - V.now === LIMITS.install, String(w.clock.now() - V.now))
+  }
+  {
+    const w = world({ install: ['fetch', 'fetch', 'fetch', 'ok'], limits: { retry: [20000, 20000, 20000] } })
+    const p = w.raw.page({ type: 'remoteStart' })
+    await w.clock.advance(10000)
+    const mid = w.ctl.state()
+    check('during a pause the state is still the install step', mid.engine === 'installing' && mid.stage === 'setup' && mid.setup.step === 0 && mid.setup.slow === false && w.installs().length === 1, JSON.stringify(mid.setup))
+    await w.clock.advance(LIMITS.slow - 10000 - 1)
+    check('the slow mark is not early, counted from the FIRST try', w.ctl.state().setup.slow === false && w.installs().length === 2)
+    await w.clock.advance(2)
+    check('and it comes 30 seconds after the first try began, though that moment falls inside a pause', w.ctl.state().setup.slow === true && w.last().setup && w.last().setup.slow === true && w.last().engine === 'installing' && w.installs().length === 2)
+    await w.raw.page({ type: 'remoteStart' })
+    check('a second press of the button while it tries again is ignored', w.installs().length === 2 && w.ctl.state().engine === 'installing', String(w.installs().length))
+    await w.clock.run(p)
+    check('and it still ends well, after four tries, with nothing failed said on the way', w.ctl.state().engine === 'ready' && quiet(w), JSON.stringify(w.pushed.map((x) => x.engine)))
+  }
+  {
+    const w = world({ install: 'failButThere' })
+    await w.ctl.page({ type: 'remoteStart' })
+    check('Awaydesk shows up during a pause although the command threw: no further install call, and it goes on',
+      w.installs().length === 1 && w.ctl.state().engine === 'ready' && w.ctl.state().firstTime && quiet(w), JSON.stringify([w.installs().length, w.ctl.state().engine]))
+  }
+  {
+    const w = world({ install: 'fetch' })
+    const p = w.raw.page({ type: 'remoteStart' })
+    await w.clock.advance(500)
+    check('the first try failed and the pause has begun', w.installs().length === 1 && w.ctl.state().engine === 'installing')
+    await w.ctl.dispose()
+    await w.clock.run(p)
+    check('a controller disposed during a pause makes no further call of the install command, and no hello', w.installs().length === 1 && !w.ops().includes('act'), String(w.installs().length))
+    await w.clock.advance(60000)
+    check('and none later', w.installs().length === 1)
+  }
+  {
+    const w = world({ installed: true, command: false, install: 'fail' })
+    await w.ctl.ready()
+    await w.ctl.page({ type: 'remoteStart' })
+    check('the update of an Awaydesk that is there already is tried again too, and its failure is not taken for a good install',
+      w.installs().length === 6 && w.ctl.state().engine === 'failed' && w.ctl.state().say.words === 'Failed to download the extension: connection reset.', w.ctl.state().engine)
+  }
+  {
+    const w = world({ installed: true, engine: { min: 2, v: 2 }, install: ['fetch', 'ok'] })
+    await w.ctl.ready()
+    const before = w.pushed.length
+    await w.ctl.page({ type: 'remoteStart' })
+    check('the Switcher\'s own update is tried again too: then reload, with nothing failed said on the way',
+      same(w.installs(), [ra.SWITCHER_ID, ra.SWITCHER_ID]) && w.ctl.state().engine === 'reload' && w.pushed.slice(before).every((x) => x.engine !== 'failed'), w.ctl.state().engine)
+  }
+  {
+    const w = world({ installed: true, engine: { min: 2, v: 2 }, install: 'fetch' })
+    await w.ctl.ready()
+    await w.ctl.page({ type: 'remoteStart' })
+    check('the Switcher\'s own update does not take the Awaydesk that is there for its own install: six tries, then failed', w.installs().length === 6 && w.ctl.state().engine === 'failed', w.ctl.state().engine)
   }
 
   console.log('\n-- Awaydesk too old, or the Switcher too old --')

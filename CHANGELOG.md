@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- **Installing Awaydesk is tried again when your editor's store does not answer.** Pressing **Get started** could say "Awaydesk could not be installed" when the editor could not reach its extension store at that moment, for example right after the editor started. The Switcher now keeps trying by itself for about half a minute before it says so.
+
 ## 1.6.0
 
 - **Remote access: use your chats from your phone, tablet or laptop.** A new orange **Remote access** button sits left of **+ Add account**. Its pop-up does everything: what Remote access is, setting it up, the code to scan, your devices, turning it off and disabling it. The work is done by **Awaydesk**, a separate extension that the Switcher fetches from your editor's store when you press **Get started**; installing Awaydesk from the store brings the Switcher with it. Nothing to install on the other device: your chats open in its browser, encrypted from end to end. Windows first; on macOS and Linux the button is a quiet icon that says it is coming later.

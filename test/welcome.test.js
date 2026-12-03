@@ -29,7 +29,12 @@ const tourSteps = [...tourAll.matchAll(/\n    \{ id: '([\w-]+)',/g)].map((m) => 
 check('and each item\'s step is a stop on the page\'s tour', tourSteps.length >= 10 && Object.values(WHATS_NEW).flat().every((i) => tourSteps.includes(i.step)))
 
 const pkgVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version
-check('the packaged version has its own what\'s-new lines', Array.isArray(WHATS_NEW[pkgVersion]) && WHATS_NEW[pkgVersion].length >= 1)
+const newestListed = Object.keys(WHATS_NEW).sort(compare).pop()
+const sameMinor = (a, b) => a.split('.').slice(0, 2).join('.') === b.split('.').slice(0, 2).join('.')
+check('the packaged version has its own what\'s-new lines, or is a patch of the newest version that has them',
+  (Array.isArray(WHATS_NEW[pkgVersion]) && WHATS_NEW[pkgVersion].length >= 1) || (compare(pkgVersion, newestListed) >= 0 && sameMinor(pkgVersion, newestListed)))
+check('an update from 1.6.0 to 1.6.1 shows no pop-up, and one from 1.5.4 still gets the five lines of 1.6.0',
+  welcomeFor('1.6.0', '1.6.1', true) === null && welcomeFor('1.5.4', '1.6.1', true).items.length === 5)
 check('1.6.0 has five lines, in the approved order', WHATS_NEW['1.6.0'] && WHATS_NEW['1.6.0'].map((i) => i.title).join('|') ===
   'Remote access|One orange button|One pop-up|A ten-step tour|Tidier header')
 const upFrom154 = welcomeFor('1.5.4', '1.6.0', true)
