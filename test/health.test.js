@@ -37,10 +37,12 @@ const byState = (rows, area, name) => rows.find((r) => r.area === area && r.name
   if (process.platform === 'win32') {
     const r = await health.selfTest(exe)
     check('the real Windows wrapper answers with its version', r.ok && /^\d+\.\d+\.\d+$/.test(r.version) && r.reason === null)
+    check('and it is this build\'s (the rebuilt exe matches claude-wrapper.cs and the health check)', r.version === health.WRAPPER_VERSION, r.version)
   }
   if (hasSh) {
     const r = await health.selfTest(path.join(__dirname, '..', 'wrapper', 'claude-wrapper.sh'))
     check('the real macOS/Linux wrapper answers with its version', r.ok && /^\d+\.\d+\.\d+$/.test(r.version))
+    check('and it is this build\'s', r.version === health.WRAPPER_VERSION, r.version)
     const wrong = await health.selfTest(script('wrong.sh', 'echo "something else"'))
     check('a program that answers something else: not ours', !wrong.ok && wrong.reason === 'unexpected answer')
     const failing = await health.selfTest(script('fails.sh', 'exit 3'))
@@ -79,10 +81,24 @@ const byState = (rows, area, name) => rows.find((r) => r.area === area && r.name
   check('pins, wrapper installed, answering and switched on: all ok', byState(rows, 'wrapper', 'Installed').state === 'ok' &&
     byState(rows, 'wrapper', 'Self-test').state === 'ok' && /1\.4\.0/.test(byState(rows, 'wrapper', 'Self-test').text) &&
     byState(rows, 'wrapper', 'Claude Code setting').state === 'ok')
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: okTest, wrapperVersion: health.WRAPPER_VERSION, now: NOW })
+  check('an installed wrapper answering an older version is told as an old copy (RS2-9)', byState(rows, 'wrapper', 'Self-test').state === 'warn' &&
+    /older copy \(version 1\.4\.0; this Switcher brings /.test(byState(rows, 'wrapper', 'Self-test').text), byState(rows, 'wrapper', 'Self-test').text)
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: { ok: true, version: health.WRAPPER_VERSION, reason: null }, wrapperVersion: health.WRAPPER_VERSION, now: NOW })
+  check('and this build\'s own is ok', byState(rows, 'wrapper', 'Self-test').state === 'ok')
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: { ok: true, version: '9.0.0', reason: null }, wrapperVersion: health.WRAPPER_VERSION, now: NOW })
+  check('RF-5a: a newer copy (from a window on a newer build) is not called older', byState(rows, 'wrapper', 'Self-test').state === 'ok' &&
+    /9\.0\.0/.test(byState(rows, 'wrapper', 'Self-test').text), byState(rows, 'wrapper', 'Self-test').text)
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: { ok: true, version: '1.9.0', reason: null }, wrapperVersion: '1.10.0', now: NOW })
+  check('RF-5a: 1.9.0 is older than 1.10.0 (by number, not by text)', byState(rows, 'wrapper', 'Self-test').state === 'warn')
   check('an unknown Claude Code version is a warning', byState(rows, 'claude', 'Claude Code').state === 'warn')
   check('a pinned account on a good pinning login: ok, with its pin count', byState(rows, 'pins', 'Work').state === 'ok' && /^2 pins/.test(byState(rows, 'pins', 'Work').text))
   check('a pinning login ending within the hour: its pins fall back, bad', byState(rows, 'pins', 'Home').state === 'bad')
   check('pinned with no pinning login, or no longer saved: bad', byState(rows, 'pins', 'Old').state === 'bad' && byState(rows, 'pins', 'Gone').state === 'bad')
+  const withPass = accounts.map((a) => (a.name === 'Old' || a.name === 'Home' ? Object.assign({}, a, { pass: true }) : a))
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: withPass, pins, claudeVersion: null, selfTest: okTest, now: NOW })
+  check('pinned with no pinning login (or one ending) but a pass ready: ok', byState(rows, 'pins', 'Old').state === 'ok' && byState(rows, 'pins', 'Home').state === 'ok' &&
+    /ready on its own login/.test(byState(rows, 'pins', 'Old').text))
 
   rows = await health.report({ root, wrapperPath, wrapperSetting: '', logins: accounts, pins, claudeVersion: '2.1.326', selfTest: { ok: false, version: null, reason: 'timed out' }, now: NOW })
   check('pins but the setting is off: bad', byState(rows, 'wrapper', 'Claude Code setting').state === 'bad')

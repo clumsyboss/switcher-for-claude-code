@@ -11,6 +11,20 @@ const ICONS = {
 
 const ICON_NAMES = { game: 'gaming', 'cloud+zap': 'cloud + lightning', zap: 'lightning', 'star-full': 'star', 'mortar-board': 'graduation cap' }
 
+const NULL_OK = { note: ['label'] }
+
+function fieldsOk(msg) {
+  const nullOk = msg && Object.prototype.hasOwnProperty.call(NULL_OK, msg.type) ? NULL_OK[msg.type] : []
+  for (const k of ['name', 'label', 'folder']) {
+    if (msg[k] === null && nullOk.includes(k)) continue
+    if (msg[k] !== undefined && typeof msg[k] !== 'string') return false
+  }
+  for (const k of ['icon', 'color']) {
+    if (msg[k] !== undefined && msg[k] !== null && typeof msg[k] !== 'string') return false
+  }
+  return true
+}
+
 function nonce() { return crypto.randomBytes(16).toString('base64').replace(/[^A-Za-z0-9]/g, '') }
 
 function attr(v) { return String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') }
@@ -47,4 +61,4 @@ function render(o) {
     '</body>\n</html>\n'
 }
 
-module.exports = { render, ICONS, ICON_NAMES, nonce }
+module.exports = { render, ICONS, ICON_NAMES, nonce, fieldsOk }

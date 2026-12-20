@@ -23,6 +23,8 @@ const fakeSecurity = require('./fake-security')
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-logins-'))
 const HOME = path.join(TMP, 'home')
 const ROOT = path.join(TMP, 'switcher')
+process.env.USERPROFILE = HOME
+process.env.HOME = HOME
 const OPTS = { home: HOME, env: { USER: 'someone' } }
 const X = { ...OPTS, verifyDelayMs: 0 }
 const P = profiles.paths(OPTS)
@@ -69,6 +71,8 @@ function saveAccount(name, email, creds) {
   const live = credstore.read(null, OPTS)
   signInLive(email, creds)
   profiles.capture(ROOT, name, OPTS)
+  const saved = profiles.readPayload(ROOT, name).credentials
+  if (saved.claudeAiOauth.refreshToken !== creds.claudeAiOauth.refreshToken) profiles.updateCredentials(ROOT, name, creds)
   if (before) fs.writeFileSync(P.claudeJson, before)
   if (live) credstore.write(null, live, OPTS)
 }
@@ -671,6 +675,462 @@ async function main() {
     credstore.write(pinDir('held'), drift(other2, 'HD2', 29), OPTS)
     r = await logins.takeOutForeign(ROOT, 'held', null, OPTS)
     check('takeOutForeign: a held login its chat renewed (end date a few ms later) is still taken out, not "changed"', r.ok && !logins.hasLogin(ROOT, 'held', OPTS), JSON.stringify(r))
+  }
+
+  console.log('\n-- main login to pinning (mainToPinning) --')
+  {
+    const switch_ = require('../lib/switch.js')
+    signInLive('mp-live@example.com', login('MPL', 19 * D))
+    profiles.capture(ROOT, 'mplive', OPTS)
+    saveAccount('mp1', 'mp1@example.com', login('MP1', 20 * D))
+    r = await logins.mainToPinning(ROOT, 'mp1', X)
+    check('move: done, the pinning login ends when the main login did', r.ok && r.pinning.expiresAt === NOW + 20 * D, JSON.stringify(r))
+    check('move: the pinning slot holds the login, the saved copy holds none (one holder)', rt(pinned('mp1')) === 'RT-MP1' && savedCreds('mp1') === null)
+    check('move: the account is pinning only, its main end date gone', profiles.pinningOnly(ROOT, 'mp1') && profiles.readMeta(ROOT, 'mp1').loginExpiresAt === undefined)
+    const inf = logins.info(ROOT, 'mp1', NOW)
+    check('move: the pinning meta says who and when it ends', inf && inf.expiresAt === NOW + 20 * D && inf.email === 'mp1@example.com')
+    check('move: the wrapper has the login', logins.wrapperLogin(ROOT, 'mp1').dir === pinDir('mp1'))
+    check('move: no journal left, the lock let go', !fs.existsSync(logins._test.moveFile(ROOT, 'mp1')) && !locks.isHeld(ROOT, tracker.accountLock('mp1')))
+    check('move: the live login is untouched', rt(liveCreds()) === 'RT-MPL')
+    r = await logins.mainToPinning(ROOT, 'mp1', X)
+    check('move again: refused, it is pinning only already', !r.ok && r.reason === 'pinning-only')
+    let err = null
+    try { await switch_.switchAccount(ROOT, 'mp1', { home: HOME, withoutSaving: true }) } catch (e) { err = e }
+    check('switching to a pinning-only account: refused (PINNINGONLY), the live login untouched', err && err.code === 'PINNINGONLY' && rt(liveCreds()) === 'RT-MPL')
+    err = null
+    try { profiles.apply(ROOT, 'mp1', OPTS) } catch (e) { err = e }
+    check('profiles.apply on a pinning-only account: refused (ENOMAINLOGIN), the live login untouched', err && err.code === 'ENOMAINLOGIN' && rt(liveCreds()) === 'RT-MPL')
+    r = await logins.exchange(ROOT, 'mp1', X)
+    check('exchange on a pinning-only account: refused (no-main), the pinning login stays', !r.ok && r.reason === 'no-main' && rt(pinned('mp1')) === 'RT-MP1')
+
+    r = await logins.mainToPinning(ROOT, 'mplive', X)
+    check('the account in use: refused (active), nothing moved', !r.ok && r.reason === 'active' && rt(savedCreds('mplive')) === 'RT-MPL' && !logins.hasLogin(ROOT, 'mplive', OPTS))
+    saveAccount('mp2', 'mp2@example.com', login('MP2', 20 * D))
+    await logins.importPinning(ROOT, 'mp2', signInDir('mp2@example.com', login('MP2P', 25 * D)), OPTS)
+    r = await logins.mainToPinning(ROOT, 'mp2', X)
+    check('an account with a working pinning login: refused (has-pinning), both stay', !r.ok && r.reason === 'has-pinning' && rt(savedCreds('mp2')) === 'RT-MP2' && rt(pinned('mp2')) === 'RT-MP2P')
+    saveAccount('mp3', 'mp3@example.com', login('MP3', 20 * D))
+    await logins.importPinning(ROOT, 'mp3', signInDir('mp3@example.com', login('MP3P', -D)), OPTS)
+    r = await logins.mainToPinning(ROOT, 'mp3', X)
+    check('an ended pinning login is replaced by the moved main login', r.ok && rt(pinned('mp3')) === 'RT-MP3' && savedCreds('mp3') === null, JSON.stringify(r))
+    saveAccount('mp4', 'mp4@example.com', login('MP4', 20 * D))
+    credstore.write(pinDir('mp4'), login('MP4H', 30 * D), OPTS)
+    await logins.holdForeign(ROOT, 'mp4', { expiresAt: NOW + 30 * D, oauthAccount: account('x@example.com') }, OPTS)
+    r = await logins.mainToPinning(ROOT, 'mp4', X)
+    check('another account\'s login held in the slot: refused (held), nothing changes', !r.ok && r.reason === 'held' && rt(pinned('mp4')) === 'RT-MP4H' && rt(savedCreds('mp4')) === 'RT-MP4')
+    saveAccount('mp5', 'mp5@example.com', login('MP5', 30 * 60e3))
+    r = await logins.mainToPinning(ROOT, 'mp5', X)
+    check('a main login in its last hour: refused (ended), it stays main', !r.ok && r.reason === 'ended' && rt(savedCreds('mp5')) === 'RT-MP5')
+    saveAccount('mp6', 'mp6@example.com', login('MP6', 20 * D))
+    const liveWas = liveCreds()
+    credstore.write(null, renewed(login('MP6', 20 * D), 'MP6R'), OPTS)
+    r = await logins.mainToPinning(ROOT, 'mp6', X)
+    check('the live login is this login (written back by a chat): refused (in-use), nothing moved', !r.ok && r.reason === 'in-use' && rt(savedCreds('mp6')) === 'RT-MP6' && !logins.hasLogin(ROOT, 'mp6', OPTS))
+    credstore.write(null, liveWas, OPTS)
+    saveAccount('mp7', 'mp7@example.com', login('MP7', 20 * D))
+    r = await logins.mainToPinning(ROOT, 'mp7', { ...X, sleep: async () => { credstore.write(null, renewed(login('MP7', 20 * D), 'MP7R'), OPTS) } })
+    check('written back during the move: undone (in-use), the slot gives it up, main keeps it', !r.ok && r.reason === 'in-use' && rt(savedCreds('mp7')) === 'RT-MP7' &&
+      !logins.hasLogin(ROOT, 'mp7', OPTS) && logins.readMeta(ROOT, 'mp7') === null && !profiles.pinningOnly(ROOT, 'mp7'), JSON.stringify(r))
+    credstore.write(null, liveWas, OPTS)
+
+    let asked = null
+    const t = tracker._test.transport
+    const realFetch = t.fetchUsage
+    t.fetchUsage = async (tok) => { asked = tok; return { ok: false, status: 0 } }
+    try { await tracker.poll(ROOT, 'mp1', { ...OPTS, force: true }) } finally { t.fetchUsage = realFetch }
+    check('usage of a pinning-only account: read with its pinning login\'s token', asked === 'AT-MP1', String(asked))
+
+    let n = 0
+    for (const [at, expect] of [['journal', 'rolled-back'], ['pin-written', 'finished'], ['meta-written', 'finished'], ['main-dropped', 'finished']]) {
+      const name = 'mpc' + (++n)
+      saveAccount(name, name + '@example.com', login('MPC' + n, 20 * D))
+      let e2 = null
+      try { await logins.mainToPinning(ROOT, name, { ...X, crashAt: at }) } catch (e) { e2 = e }
+      const label = 'move cut off after "' + at + '"'
+      check(label + ': the journal is left, sealed', e2 && /simulated crash/.test(e2.message) && fs.existsSync(logins._test.moveFile(ROOT, name)) &&
+        !/RT-|AT-/.test(fs.readFileSync(logins._test.moveFile(ROOT, name), 'latin1')))
+      const rec = await logins.recover(ROOT, OPTS)
+      const mine = rec.find((x) => x.name === name)
+      check(label + ': recover says ' + expect, mine && mine.action === expect, JSON.stringify(rec))
+      const m = rt(savedCreds(name))
+      const p = rt(pinned(name))
+      if (expect === 'finished') {
+        check(label + ': the login is in the pinning slot only, the account pinning only', p === 'RT-MPC' + n && !m && profiles.pinningOnly(ROOT, name) &&
+          logins.readMeta(ROOT, name).expiresAt === NOW + 20 * D, m + ' / ' + p)
+      } else {
+        check(label + ': the login is main only, as before', m === 'RT-MPC' + n && !p && !profiles.pinningOnly(ROOT, name) && logins.readMeta(ROOT, name) === null, m + ' / ' + p)
+      }
+      check(label + ': journal gone, running recover again does nothing', !fs.existsSync(logins._test.moveFile(ROOT, name)) && !(await logins.recover(ROOT, OPTS)).some((x) => x.name === name))
+    }
+    saveAccount('mpc9', 'mpc9@example.com', login('MPC9', 20 * D))
+    try { await logins.mainToPinning(ROOT, 'mpc9', { ...X, crashAt: 'pin-written' }) } catch {  }
+    credstore.write(null, renewed(login('MPC9', 20 * D), 'MPC9R'), OPTS)
+    r = await logins.recover(ROOT, OPTS)
+    check('cut off, and the login written back live meanwhile: recover undoes the move', (r.find((x) => x.name === 'mpc9') || {}).action === 'rolled-back' &&
+      !logins.hasLogin(ROOT, 'mpc9', OPTS) && rt(savedCreds('mpc9')) === 'RT-MPC9', JSON.stringify(r))
+    credstore.write(null, liveWas, OPTS)
+
+    const guard161 = (payload) => {
+      const identity = payload.identity && typeof payload.identity === 'object' ? payload.identity : {}
+      if (!identity.oauthAccount || typeof identity.oauthAccount !== 'object') throw new Error('NoIdentityError')
+    }
+    const rec1 = profiles.readPayload(ROOT, 'mp1')
+    let refused161 = false
+    try { guard161(rec1) } catch { refused161 = true }
+    check('pinning only: the saved record has no identity.oauthAccount, so a 1.6.1 window refuses to switch to it', refused161 && !(rec1.identity && rec1.identity.oauthAccount))
+    check('pinning only: who it is is still known (identityOf, savedWho)', typeof profiles.identityOf === 'function' && profiles.identityOf(rec1).oauthAccount.emailAddress === 'mp1@example.com' &&
+      profiles.savedWho(ROOT, 'mp1').email === 'mp1@example.com')
+
+    const kickoff = require('../lib/kickoff.js')
+    const t2 = tracker._test.transport
+    const realRefresh = t2.refresh
+    let refreshed = 0
+    t2.refresh = async () => { refreshed++; return { ok: true, status: 200, json: { access_token: 'AT-ROT', refresh_token: 'RT-ROT', expires_in: 28800 } } }
+    try {
+      const soon = (tag) => { const c = login(tag, 21 * D); c.claudeAiOauth.expiresAt = Date.now() + 30 * 60e3; return c }
+      const twice = []
+      for (const at of ['pin-written', 'main-dropped', 'meta-written']) {
+        const nm = 'mqw' + twice.length
+        saveAccount(nm, nm + '@example.com', login('MQW' + twice.length, (27 + twice.length) * D))
+        try { await logins.mainToPinning(ROOT, nm, { ...X, crashAt: at }) } catch {  }
+        if (logins.wrapperLogin(ROOT, nm) && rt(savedCreds(nm))) twice.push(at)
+        else twice.push(null)
+        await logins.recover(ROOT, OPTS)
+      }
+      check('cut off at any step: the wrapper never starts chats on the slot while main still holds the login', twice.every((x) => x === null), JSON.stringify(twice))
+      saveAccount('mq1', 'mq1@example.com', soon('MQ1'))
+      try { await logins.mainToPinning(ROOT, 'mq1', { ...X, crashAt: 'pin-written' }) } catch {  }
+      r = await tracker.renew(ROOT, 'mq1', OPTS)
+      check('cut off: another window\'s renewal settles the move first and renews nothing (one holder)', refreshed === 0 && !r.renewed &&
+        rt(pinned('mq1')) === 'RT-MQ1' && savedCreds('mq1') === null && profiles.pinningOnly(ROOT, 'mq1') && !fs.existsSync(logins._test.moveFile(ROOT, 'mq1')), JSON.stringify(r))
+      saveAccount('mq2', 'mq2@example.com', login('MQ2', 21 * D))
+      try { await logins.mainToPinning(ROOT, 'mq2', { ...X, crashAt: 'pin-written' }) } catch {  }
+      let e3 = null
+      try { await switch_.switchAccount(ROOT, 'mq2', { home: HOME, withoutSaving: true }) } catch (e) { e3 = e }
+      check('cut off: a switch to it settles the move and is refused (PINNINGONLY), the live login untouched',
+        e3 && e3.code === 'PINNINGONLY' && rt(liveCreds()) === rt(liveWas) && rt(pinned('mq2')) === 'RT-MQ2' && savedCreds('mq2') === null, e3 && e3.message)
+      saveAccount('mq3', 'mq3@example.com', login('MQ3', 21 * D))
+      try { await logins.mainToPinning(ROOT, 'mq3', { ...X, crashAt: 'pin-written' }) } catch {  }
+      let ran = 0
+      r = await kickoff.startSession(ROOT, 'mq3', { run: async () => { ran++; return { ok: true } } })
+      check('cut off: a start session settles the move and is refused, nothing run', !r.ok && ran === 0 && /pinning only/.test(r.reason) && rt(pinned('mq3')) === 'RT-MQ3', JSON.stringify(r))
+    } finally { t2.refresh = realRefresh }
+
+    const runDir = (name, pid) => {
+      const d = path.join(kickoff.kickoffRoot(ROOT), name + '-' + pid + '-abcdef')
+      fs.mkdirSync(d, { recursive: true })
+      fs.writeFileSync(path.join(d, 'owner.json'), JSON.stringify({ pid, name, startedAt: Date.now() }))
+      return d
+    }
+    saveAccount('mr1', 'mr1@example.com', login('MR1', 22 * D))
+    const left = runDir('mr1', 999999)
+    credstore.write(left, renewed(login('MR1', 22 * D), 'MR1R'), OPTS)
+    r = await logins.mainToPinning(ROOT, 'mr1', X)
+    kickoff.cleanup(ROOT)
+    check('a left-behind run folder\'s renewed login is saved first, then moved: the slot holds the live copy', r.ok && rt(pinned('mr1')) === 'RT-MR1R' &&
+      savedCreds('mr1') === null && !fs.existsSync(left), JSON.stringify(r) + ' ' + rt(pinned('mr1')))
+    saveAccount('mr2', 'mr2@example.com', login('MR2', 23 * D))
+    const running = runDir('mr2', process.pid)
+    r = await logins.mainToPinning(ROOT, 'mr2', X)
+    check('a start session still running: refused (busy), nothing moved', !r.ok && r.reason === 'busy' && rt(savedCreds('mr2')) === 'RT-MR2' && !logins.hasLogin(ROOT, 'mr2', OPTS), JSON.stringify(r))
+    fs.rmSync(running, { recursive: true, force: true })
+    const late = runDir('mr1', 999998)
+    const slotNow = pinned('mr1')
+    credstore.write(late, { claudeAiOauth: { ...slotNow.claudeAiOauth, accessToken: 'AT-MR1L', refreshToken: 'RT-MR1L', expiresAt: slotNow.claudeAiOauth.expiresAt + 60e3 } }, OPTS)
+    kickoff.cleanup(ROOT)
+    check('pinning only: a left-behind run folder\'s newer copy goes into the slot, not main', rt(pinned('mr1')) === 'RT-MR1L' && savedCreds('mr1') === null &&
+      profiles.pinningOnly(ROOT, 'mr1') && !fs.existsSync(late))
+
+    const pend = tracker._test.pendingInMemory
+    saveAccount('ms1', 'ms1@example.com', login('MS1', 24 * D))
+    pend.set('ms1', renewed(login('MS1', 24 * D), 'MS1R'))
+    r = await logins.mainToPinning(ROOT, 'ms1', X)
+    check('a kept renewal is saved first, then moved: the slot holds the live copy', r.ok && rt(pinned('ms1')) === 'RT-MS1R' && savedCreds('ms1') === null && !pend.has('ms1'), JSON.stringify(r))
+    saveAccount('ms2', 'ms2@example.com', login('MS2', 25 * D))
+    pend.set('ms2', renewed(login('MS2', 25 * D), 'MS2R'))
+    const hold = locks.tryAcquire(ROOT, tracker.accountLock('ms2'), 60e3)
+    try { r = await logins.mainToPinning(ROOT, 'ms2', { ...X, lock: async () => () => {} }) } finally { hold() }
+    check('a kept renewal that could not be saved yet: refused (busy), nothing moved', !r.ok && r.reason === 'busy' && rt(savedCreds('ms2')) === 'RT-MS2' && pend.has('ms2'), JSON.stringify(r))
+    pend.delete('ms2')
+    const slotS = pinned('ms1')
+    pend.set('ms1', { claudeAiOauth: { ...slotS.claudeAiOauth, accessToken: 'AT-MS1L', refreshToken: 'RT-MS1L', expiresAt: slotS.claudeAiOauth.expiresAt + 60e3 } })
+    tracker.applyRecoveries(ROOT)
+    check('pinning only: a kept renewal of the slot\'s login goes into the slot, never main', rt(pinned('ms1')) === 'RT-MS1L' && savedCreds('ms1') === null &&
+      profiles.pinningOnly(ROOT, 'ms1') && !pend.has('ms1'))
+    fs.mkdirSync(path.join(ROOT, 'recovery'), { recursive: true })
+    fs.writeFileSync(path.join(ROOT, 'recovery', 'ms3-123.enc'), 'x')
+    check('a renewal kept in recovery/ counts as pending for its account only', typeof tracker.hasPending === 'function' && tracker.hasPending(ROOT, 'ms3') && !tracker.hasPending(ROOT, 'ms') && !tracker.hasPending(ROOT, 'ms3-1'))
+    fs.rmSync(path.join(ROOT, 'recovery', 'ms3-123.enc'))
+
+    const realRead = credstore.read
+    saveAccount('mu1', 'mu1@example.com', login('MU1', 26 * D))
+    credstore.read = (dir, o) => { if (dir === null) throw new Error('locked'); return realRead(dir, o) }
+    try { r = await logins.mainToPinning(ROOT, 'mu1', X) } finally { credstore.read = realRead }
+    check('the live login unreadable: the move is refused (error), nothing moved', !r.ok && r.reason === 'error' && rt(savedCreds('mu1')) === 'RT-MU1' && !logins.hasLogin(ROOT, 'mu1', OPTS), JSON.stringify(r))
+    try { await logins.mainToPinning(ROOT, 'mu1', { ...X, crashAt: 'pin-written' }) } catch {  }
+    credstore.read = (dir, o) => { if (dir === null) throw new Error('locked'); return realRead(dir, o) }
+    try { r = await logins.recover(ROOT, OPTS) } finally { credstore.read = realRead }
+    check('cut off, the live login unreadable: recover says error and keeps the journal', (r.find((x) => x.name === 'mu1') || {}).action === 'error' &&
+      fs.existsSync(logins._test.moveFile(ROOT, 'mu1')) && rt(savedCreds('mu1')) === 'RT-MU1', JSON.stringify(r))
+    await logins.recover(ROOT, OPTS)
+
+    const m4 = profiles.readMeta(ROOT, 'ms1')
+    profiles.writeMeta(ROOT, 'ms1', { ...m4, pinningOnly: false })
+    r = await kickoff.startSession(ROOT, 'ms1', { run: async () => ({ ok: true }) })
+    check('start session with no saved login: refused in words', !r.ok && /pinning only/.test(r.reason), JSON.stringify(r))
+    profiles.writeMeta(ROOT, 'ms1', m4)
+
+    {
+      const liveWas = liveCreds()
+      const cfgWas = fs.readFileSync(P.claudeJson)
+      const WX_END = 23 * D + 17 * 60e3
+      saveAccount('wx', 'wx@example.com', login('WX', WX_END))
+      r = await logins.mainToPinning(ROOT, 'wx', X)
+      check('S4 set up: wx is pinning only', r.ok && profiles.pinningOnly(ROOT, 'wx') && rt(pinned('wx')) === 'RT-WX', JSON.stringify(r))
+      signInLive('wy@example.com', login('WY', 27 * D))
+      profiles.capture(ROOT, 'wy', OPTS)
+      const writeBack = (tag, later) => {
+        const c = renewed(login('WX', WX_END), tag)
+        c.claudeAiOauth.expiresAt += later === undefined ? H : later
+        credstore.write(null, c, OPTS)
+      }
+      const liveWho = () => JSON.parse(fs.readFileSync(P.claudeJson, 'utf8')).oauthAccount.emailAddress
+      const metaWas = JSON.stringify(logins.readMeta(ROOT, 'wx'))
+      const untouched = () => rt(pinned('wx')) === 'RT-WX' && JSON.stringify(logins.readMeta(ROOT, 'wx')) === metaWas && savedCreds('wx') === null &&
+        rt(savedCreds('wy')) === 'RT-WY' && profiles.pinningOnly(ROOT, 'wx')
+      writeBack('WX2')
+      let w = logins.writtenBackOf(ROOT, X)
+      check('Demo A: a written-back renewal is recognised, with the account Claude Code names', w && w.name === 'wx' && w.who === 'wy', JSON.stringify(w && { n: w.name, who: w.who }))
+      check('Demo A: nothing moved (the slot, its meta, both saved logins and the live login as they were)', untouched() && rt(liveCreds()) === 'RT-WX2' && liveWho() === 'wy@example.com')
+      check('Demo A: told once per written-back login, across windows', logins.firstToTell(ROOT, w.key) === true &&
+        logins.firstToTell(ROOT, w.key) === false && logins.firstToTell(ROOT, 'another') === true && logins.firstToTell(ROOT, 'another') === false)
+      fs.rmSync(path.join(ROOT, 'pinning', '.writtenback-told'), { force: true })
+      check('Demo A: remembered without its tokens in readable form', fs.existsSync(logins._test.rememberedFile(ROOT)) &&
+        !/RT-WX|AT-WX/.test(fs.readFileSync(logins._test.rememberedFile(ROOT), 'utf8')))
+      const told = logins.firstToTell(ROOT, w.key)
+      const slotWas = pinned('wx')
+      const slotRenewed = renewed(slotWas, 'WXS')
+      slotRenewed.claudeAiOauth.refreshTokenExpiresAt += 9
+      credstore.write(pinDir('wx'), slotRenewed, OPTS)
+      const w2 = logins.writtenBackOf(ROOT, X)
+      check('N-1: the slot renewed: still recognised, and not told again', told && w2 && w2.name === 'wx' && logins.firstToTell(ROOT, w2.key) === false,
+        JSON.stringify(w2 && w2.key === w.key))
+      credstore.write(pinDir('wx'), slotWas, OPTS)
+      writeBack('WX3', 2 * H)
+      check('Demo A: a later renewal written back is still recognised', (logins.writtenBackOf(ROOT, X) || {}).name === 'wx' && untouched())
+      {
+        const wyPin = login('WYP', 29 * D)
+        r = await logins.setPinningLogin(ROOT, 'wy', wyPin, account('wy@example.com'), OPTS)
+        const xb = await logins.exchange(ROOT, 'wy', { ...X, active: true })
+        check('M-B: the last-day swap of the account in use while wx\'s written-back login is live: refused, wy\'s pinning slot unchanged',
+          r.ok && !xb.ok && xb.reason === 'written-back' && rt(pinned('wy')) === 'RT-WYP' && rt(liveCreds()) === 'RT-WX3' && rt(savedCreds('wy')) === 'RT-WY',
+        JSON.stringify(xb) + ' pin ' + rt(pinned('wy')) + ' live ' + rt(liveCreds()))
+        await logins.remove(ROOT, 'wy', OPTS)
+        const wyNew = login('WYS', 30 * D)
+        const ad = await logins.adoptNewLogin(ROOT, 'wy', signInDir('wy@example.com', wyNew), { ...X, mode: 'main-keep-old-for-pinning' })
+        check('wy signed in again meanwhile: the new login is main, the written-back one kept for nobody\'s pinning', ad.ok && ad.kept === null &&
+          !logins.hasLogin(ROOT, 'wy', OPTS) && rt(liveCreds()) === 'RT-WYS' && rt(savedCreds('wy')) === 'RT-WYS', JSON.stringify(ad))
+        saveAccount('wy', 'wy@example.com', login('WY', 27 * D))
+        signInLive('wy@example.com', login('WY', 27 * D))
+        await logins.setPinningLogin(ROOT, 'wy', login('WYP', 29 * D), account('wy@example.com'), OPTS)
+        try { await logins.exchange(ROOT, 'wy', { ...X, active: true, crashAt: 'pin-written' }) } catch {  }
+        writeBack('WX3', 2 * H)
+        const rec = await logins.recover(ROOT, { ...X, log: () => {} })
+        check('a cut-off swap of wy settled while wx\'s written-back login is live: not saved as wy\'s main login', rt(savedCreds('wy')) === 'RT-WY' &&
+          rt(liveCreds()) === 'RT-WX3', JSON.stringify(rec) + ' saved ' + rt(savedCreds('wy')))
+        await logins.remove(ROOT, 'wy', OPTS)
+        check('the written-back login is recognised by the watch', (logins.writtenBackOf(ROOT, X) || {}).name === 'wx')
+        const resigned = login('WXN', 30 * D)
+        resigned.claudeAiOauth.expiresAt += 2 * H
+        r = await logins.setPinningLogin(ROOT, 'wx', resigned, account('wx@example.com'), OPTS)
+        const wa = logins.writtenBackOf(ROOT, X)
+        check('M-A: wx signed in again for pinning: the live login is still known as wx\'s written-back login', r.ok && rt(pinned('wx')) === 'RT-WXN' &&
+          wa && wa.name === 'wx' && wa.who === 'wy', JSON.stringify(wa && { n: wa.name, who: wa.who }))
+        const logged = []
+        const sw = await require('../lib/switch.js').switchAccount(ROOT, 'home', { home: HOME, lock: async () => [() => {}], log: (l) => logged.push(l) })
+        check('M-A: then a switch away from wy: wy\'s saved main login unchanged, wx\'s login saved nowhere as main', sw.switched &&
+          rt(savedCreds('wy')) === 'RT-WY' && savedCreds('wx') === null && rt(savedCreds('home')) !== 'RT-WX3' && rt(liveCreds()) === rt(savedCreds('home')),
+        rt(savedCreds('wy')) + ' / ' + logged.join(' | '))
+        check('M-A: the switch made another login live: the memory is dropped', logins.writtenBackOf(ROOT, X) === null && !fs.existsSync(logins._test.rememberedFile(ROOT)))
+        credstore.write(pinDir('wx'), slotWas, OPTS)
+        signInLive('wy@example.com', login('WY', 27 * D))
+        writeBack('WX3', 2 * H)
+        check('the case recognised again from the slot', (logins.writtenBackOf(ROOT, X) || {}).name === 'wx')
+        await logins.remove(ROOT, 'wx', OPTS)
+        check('wx\'s pinning login removed: still known as its written-back login', (logins.writtenBackOf(ROOT, X) || {}).name === 'wx')
+        credstore.write(pinDir('wx'), slotWas, OPTS)
+        fs.writeFileSync(logins.metaFile(ROOT, 'wx'), metaWas)
+        const toldKey = (logins.writtenBackOf(ROOT, X) || {}).key
+        logins.firstToTell(ROOT, toldKey)
+        const toldBefore = logins.firstToTell(ROOT, toldKey) === false
+        const fresh = login('WYNEW', 30 * D)
+        credstore.write(null, fresh, OPTS)
+        check('a /login as wy afterwards: not taken for it, and the memory is dropped', logins.writtenBackOf(ROOT, X) === null && !fs.existsSync(logins._test.rememberedFile(ROOT)))
+        check('the told-once marker is dropped with the memory', toldBefore && !fs.existsSync(logins._test.toldOnceFile(ROOT)))
+        signInLive('wy@example.com', login('WY', 27 * D))
+        writeBack('WX3', 2 * H)
+        const again = logins.writtenBackOf(ROOT, X)
+        check('the same pinning login written back again later: told again', again && again.name === 'wx' && String(again.key).split('|')[0] === String(toldKey).split('|')[0] &&
+          Math.abs(Number(String(again.key).split('|')[1]) - Number(String(toldKey).split('|')[1])) <= logins.WRITTEN_BACK_SLACK_MS &&
+          logins.firstToTell(ROOT, again.key) === true, JSON.stringify(again && [again.key, toldKey]))
+        signInLive('home@example.com', liveCreds())
+        logins.writtenBackOf(ROOT, X)
+        check('who Claude Code says it is changed: the memory is dropped', !fs.existsSync(logins._test.rememberedFile(ROOT)))
+        signInLive('wy@example.com', login('WY', 27 * D))
+        writeBack('WX3', 2 * H)
+      }
+      {
+        const liveBefore = rt(liveCreds())
+        const homeBefore = rt(savedCreds('home'))
+        const realRead = credstore.read
+        let reads = 0
+        credstore.read = (dir, o) => { if (dir === null) { reads++; throw new Error('locked') } return realRead(dir, o) }
+        const logged = []
+        let sw = null
+        let capt = 0
+        const realCapture = profiles.capture
+        profiles.capture = (...a) => { capt++; return realCapture(...a) }
+        try { sw = await require('../lib/switch.js').switchAccount(ROOT, 'home', { home: HOME, lock: async () => [() => {}], log: (l) => logged.push(l) }) } catch (e) { sw = e }
+        finally { credstore.read = realRead; profiles.capture = realCapture }
+        check('N-4: the live login unreadable at the check: the switch stops with nothing changed, the reason logged', capt === 0 && sw instanceof Error &&
+          sw.code === 'CAPTURE' && /Nothing was changed\./.test(sw.message) && sw.account === 'wy' &&
+          rt(savedCreds('wy')) === 'RT-WY' && rt(liveCreds()) === liveBefore && rt(savedCreds('home')) === homeBefore &&
+          profiles.activeProfile(ROOT, { home: HOME }) !== 'home' &&
+          logged.some((l) => /could not be read \(locked\); stopped, nothing changed/.test(l)) && !logged.some((l) => /: (hub|switcher|panel)$/.test(l)),
+        (sw && (sw.code + ' ' + sw.message)) + ' / ' + logged.join(' | '))
+        signInLive('wy@example.com', login('WY', 27 * D))
+        writeBack('WX3', 2 * H)
+      }
+      const logged = []
+      const sw = await require('../lib/switch.js').switchAccount(ROOT, 'home', { home: HOME, lock: async () => [() => {}], log: (l) => logged.push(l) })
+      check('Demo A: a later switch does not capture it as the account it leaves, and still switches', sw.switched && rt(savedCreds('wy')) === 'RT-WY' &&
+        rt(liveCreds()) === rt(savedCreds('home')) && rt(pinned('wx')) === 'RT-WX' && logged.some((l) => /pinning login of "wx", written back by a chat; not saved( as "wy")?$/.test(l)),
+      rt(savedCreds('wy')) + ' / ' + logged.join(' | '))
+      signInLive('wy@example.com', login('WY', 27 * D))
+      const slotNow = pinned('wx')
+      const slotNewer = renewed(slotNow, 'WXS2')
+      slotNewer.claudeAiOauth.expiresAt += 5 * H
+      credstore.write(pinDir('wx'), slotNewer, OPTS)
+      check('wy\'s own login live again: not taken for it', logins.writtenBackOf(ROOT, X) === null)
+      writeBack('WX0', 0)
+      check('N-2: an older copy than the slot\'s written back: recognised too', (logins.writtenBackOf(ROOT, X) || {}).name === 'wx')
+      credstore.write(pinDir('wx'), slotNow, OPTS)
+      signInLive('wy@example.com', login('WY', 27 * D))
+      logins.writtenBackOf(ROOT, X)
+      writeBack('WX2', 30e3)
+      const end = liveCreds().claudeAiOauth.refreshTokenExpiresAt
+      const shifted = (ms) => { const c = liveCreds(); c.claudeAiOauth.refreshTokenExpiresAt = end + ms; c.claudeAiOauth.refreshToken = 'RT-SHIFT' + ms; credstore.write(null, c, OPTS) }
+      shifted(4000)
+      check('a renewal\'s end a few seconds off: still recognised', (logins.writtenBackOf(ROOT, X) || {}).name === 'wx')
+      shifted(2 * logins.WRITTEN_BACK_SLACK_MS + 1000)
+      check('an end more than the few seconds off (well inside the 2-minute exchange slack): not taken for it', logins.writtenBackOf(ROOT, X) === null &&
+        logins.WRITTEN_BACK_SLACK_MS <= 10e3)
+      credstore.write(null, renewed(login('WY', 27 * D), 'WYR'), OPTS)
+      check('the account in use renewed live: not taken for it', logins.writtenBackOf(ROOT, X) === null)
+      const near = login('NEW', WX_END + 1000)
+      near.claudeAiOauth.expiresAt += H
+      signInLive('new@example.com', near)
+      check('a sign-in as an account that isn\'t saved, ending within the seconds: not taken for it', logins.writtenBackOf(ROOT, X) === null)
+      check('none of it moved anything', untouched())
+      credstore.write(null, liveWas, OPTS)
+      fs.writeFileSync(P.claudeJson, cfgWas)
+    }
+
+    {
+      const liveWas = liveCreds()
+      const cfgWas = fs.readFileSync(P.claudeJson)
+      saveAccount('bx', 'bx@example.com', login('BX', 30 * D))
+      saveAccount('bz', 'bz@example.com', login('BZOLD', 9 * D))
+      r = await logins.mainToPinning(ROOT, 'bx', X)
+      const fresh = login('BZNEW', 30 * D + 60e3)
+      fresh.claudeAiOauth.expiresAt += 60e3
+      signInLive('bz@example.com', fresh)
+      check('Demo B: a fresh sign-in a minute after the moved login\'s: not taken for it', r.ok && logins.writtenBackOf(ROOT, X) === null)
+      check('Demo B: nothing written (the slot, the saved logins, the live login)', rt(pinned('bx')) === 'RT-BX' && savedCreds('bx') === null &&
+        rt(savedCreds('bz')) === 'RT-BZOLD' && rt(liveCreds()) === 'RT-BZNEW' && !fs.existsSync(logins._test.rememberedFile(ROOT)))
+      credstore.write(null, liveWas, OPTS)
+      fs.writeFileSync(P.claudeJson, cfgWas)
+    }
+
+    {
+      saveAccount('na', 'na@example.com', login('NA', 20 * D))
+      fs.mkdirSync(path.join(ROOT, 'pinning'), { recursive: true })
+      fs.writeFileSync(logins.metaFile(ROOT, 'na'), JSON.stringify({ v: 1, expiresAt: NOW + 3 * D }))
+      let inWait = null
+      let e4 = null
+      try {
+        await logins.mainToPinning(ROOT, 'na', { ...X, crashAt: 'pin-written', onStep: (at) => { if (at === 'pin-written') inWait = fs.existsSync(logins.metaFile(ROOT, 'na')) } })
+      } catch (e) { e4 = e }
+      check('N-a: an old meta is gone before the slot holds the login, main still holding it', e4 && inWait === false && rt(pinned('na')) === 'RT-NA' &&
+        rt(savedCreds('na')) === 'RT-NA' && !fs.existsSync(logins.metaFile(ROOT, 'na')))
+      r = await logins.recover(ROOT, X)
+      check('N-a: recovered, the move finishes with its new meta', profiles.pinningOnly(ROOT, 'na') && savedCreds('na') === null &&
+        (logins.readMeta(ROOT, 'na') || {}).expiresAt === NOW + 20 * D, JSON.stringify(logins.readMeta(ROOT, 'na')))
+    }
+
+    {
+      saveAccount('nb', 'nb@example.com', login('NB', 20 * D))
+      let e5 = null
+      try { await logins.mainToPinning(ROOT, 'nb', { ...X, crashAt: 'pin-written' }) } catch (e) { e5 = e }
+      const file = path.join(TMP, 'nb.move')
+      let code = null
+      try { await require('../lib/transfer.js').exportAccounts(ROOT, ['nb'], 'a long enough passphrase', file, OPTS) } catch (e) { code = e.code }
+      check('N-b: an export after a cut-off move settles it first and refuses (pinning only), nothing sent', e5 && code === 'EPINNINGONLY' &&
+        !fs.existsSync(file) && profiles.exists(ROOT, 'nb') && rt(pinned('nb')) === 'RT-NB' && savedCreds('nb') === null && !fs.existsSync(logins._test.moveFile(ROOT, 'nb')), String(code))
+    }
+
+    {
+      saveAccount('nc', 'nc@example.com', login('NC', 20 * D))
+      r = await logins.mainToPinning(ROOT, 'nc', X)
+      const updateCredentials161 = (root, name, credentials) => {
+        const payload = profiles.readPayload(root, name)
+        payload.credentials = credentials
+        payload.renewedAt = new Date().toISOString()
+        fs.writeFileSync(path.join(root, 'profiles', name + '.enc'), secrets.protect(Buffer.from(JSON.stringify(payload), 'utf8')))
+        const metaPath = path.join(root, 'profiles', name + '.meta.json')
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'))
+        meta.renewedAt = payload.renewedAt
+        const until = credentials.claudeAiOauth.refreshTokenExpiresAt
+        if (until) meta.loginExpiresAt = until
+        delete meta.needsLogin
+        delete meta.needsLoginReason
+        delete meta.accountUuid
+        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
+      }
+      updateCredentials161(ROOT, 'nc', login('NC2', 30 * D))
+      const raw = profiles.readPayload(ROOT, 'nc')
+      check('N-c set up: 1.6.1 left identity {} and pinningOnly in the file', r.ok && !(raw.identity && raw.identity.oauthAccount) &&
+        JSON.parse(fs.readFileSync(path.join(ROOT, 'profiles', 'nc.meta.json'), 'utf8')).pinningOnly === true)
+      check('N-c: a record with a main login is not pinning only', !profiles.pinningOnly(ROOT, 'nc') &&
+        profiles.list(ROOT).find((p) => p.name === 'nc').pinningOnly === undefined)
+      check('N-c: its usage key finds its account', profiles.savedWho(ROOT, 'nc').accountUuid === 'uuid-nc@example.com')
+      const liveWas = liveCreds()
+      const cfgWas = fs.readFileSync(P.claudeJson)
+      let sw = null
+      let swErr = null
+      try { sw = await require('../lib/switch.js').switchAccount(ROOT, 'nc', { home: HOME, lock: async () => [() => {}] }) } catch (e) { swErr = e }
+      check('N-c: it can be switched to, under its own identity', sw && sw.switched && rt(liveCreds()) === 'RT-NC2' &&
+        JSON.parse(fs.readFileSync(P.claudeJson, 'utf8')).oauthAccount.emailAddress === 'nc@example.com', swErr && swErr.message)
+      credstore.write(null, liveWas, OPTS)
+      fs.writeFileSync(P.claudeJson, cfgWas)
+      const transfer = require('../lib/transfer.js')
+      const ncFile = path.join(TMP, 'nc.move')
+      let opened = null
+      try {
+        await transfer.exportAccounts(ROOT, ['nc'], 'a long enough passphrase', ncFile, OPTS)
+        opened = transfer.readFile(ncFile, 'a long enough passphrase')
+      } catch (e) { opened = { error: e.message } }
+      check('N-c: moved to another PC, the file carries who it is where every version reads it', opened && opened.accounts && opened.accounts.length === 1 &&
+        opened.invalid.length === 0, JSON.stringify(opened && (opened.invalid || opened.error)))
+    }
+
+    r = await logins.adoptNewLogin(ROOT, 'mp1', signInDir('mp1@example.com', login('MP1N', 30 * D)), { ...X, mode: 'main-keep-old-for-pinning' })
+    check('signed in again: a normal account, the new login main, the moved one still its pinning login',
+      r.ok && rt(savedCreds('mp1')) === 'RT-MP1N' && rt(pinned('mp1')) === 'RT-MP1' && !profiles.pinningOnly(ROOT, 'mp1'), JSON.stringify(r))
+    profiles.updateCredentials(ROOT, 'mr1', login('MR1N', 30 * D))
+    const rec2 = profiles.readPayload(ROOT, 'mr1')
+    check('a main login again: identity.oauthAccount back, nothing kept aside', rec2.identity.oauthAccount.emailAddress === 'mr1@example.com' && !rec2.pinningIdentity &&
+      !profiles.pinningOnly(ROOT, 'mr1'))
   }
 
   console.log('\n-- how often to look for /login --')

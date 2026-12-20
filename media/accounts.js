@@ -33,14 +33,13 @@
   const busy = new Set()
   let rendered = false
   let lastLive = null
-  let acEditing = false
   const find = { q: '', sort: 'order', filter: 'all', searchOpen: false }
   const collapsed = new Set()
   let swapping = false
   let ex = null
 
-  const PREF_DEFAULTS = { tint: true, context: false, cardToggles: true, statusLoginDays: true,
-    statusUsage: true, trackAll: true, listView: false, groupByOrg: false, accountsView: 'tab', confirmOrgSwitch: true, askSecondLogin: true, compact: false, validity: true }
+  const PREF_DEFAULTS = { tint: true, context: false, cardToggles: true, statusLoginDays: true, approveMoves: true,
+    statusUsage: true, trackAll: true, listView: false, groupByOrg: false, accountsView: 'tab', confirmOrgSwitch: true, compact: false, validity: true }
   function pref(k) { const p = (state && state.prefs) || {}; return k in p ? p[k] : PREF_DEFAULTS[k] }
   const barWidth = new Map()
   let uidSeq = 0
@@ -70,6 +69,7 @@
     kebab: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
     login: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/>',
+    terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
     trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
     pin: '<path d="M12 17v5"/><path d="M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9A2 2 0 0 1 15 10.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z"/>',
     folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
@@ -119,6 +119,7 @@
     laptop: '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>',
     devices: '<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-4"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>',
     lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    tag: '<path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4Z"/><circle cx="7.5" cy="7.5" r=".5"/>',
     globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
   }
   function icon(name, cls) {
@@ -174,10 +175,26 @@
     const hr = Math.floor(m / 60); m -= hr * 60
     return [d ? d + 'd' : null, hr ? hr + 'h' : null, !d && m ? m + 'm' : null].filter(Boolean).join(' ') || '1m'
   }
-  function whenShort(limit) { return isOut(limit) ? clockText(Date.parse(limit.resetsAt)) : whenText(limit).replace(/^Resets in /, '') }
+  function whenShort(limit) {
+    if (isOut(limit)) return clockText(Date.parse(limit.resetsAt))
+    const t = limit && !limit.resetSince && limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
+    return (!Number.isNaN(t) && until(t)) || whenText(limit)
+  }
   function setWhen(when, limit) {
     const long = when.querySelector('.w-long')
     const short = when.querySelector('.w-short')
+    const lastRead = when.getAttribute('data-lastread')
+    if (lastRead) {
+      const at = Number(lastRead)
+      long.textContent = 'Last read ' + agoText(now() - at)
+      short.textContent = agoShort(now() - at)
+      when.title = 'Reset since it was last read, at ' + clockText(at) + ': its figure now isn’t known'
+      when.dataset.full = when.title
+      when.classList.remove('none', 'no-time')
+      const mini = when.closest('.meter.mini')
+      if (mini) mini.title = (mini.dataset.label || '') + ' · ' + long.textContent
+      return
+    }
     long.textContent = whenText(limit)
     short.textContent = whenShort(limit)
     when.title = long.textContent
@@ -189,7 +206,7 @@
       short.textContent = t
       when.classList.toggle('no-time', !t)
     } else if (meter && meter.classList.contains('mdl')) {
-      const t = isOut(limit) ? miniWhen(limit) : ''
+      const t = miniWhen(limit)
       long.textContent = t
       short.textContent = t
       when.classList.toggle('none', !t)
@@ -242,14 +259,13 @@
     fitHead()
     fitFoot()
     app.querySelectorAll('.card .meter:not(.mini):not(.mdl) .when').forEach((w) => {
-      w.classList.remove('age-short', 'age-gone', 'use-short')
+      w.classList.remove('age-short', 'use-short')
       const text = () => [...w.querySelectorAll('.w-long, .w-short')].find((x) => getComputedStyle(x).display !== 'none')
       const cut = () => { const t = text(); return !!t && t.scrollWidth > t.clientWidth }
       const fresh = w.querySelector('.fresh')
       if (fresh) {
         if (cut()) w.classList.add('age-short')
-        if (cut()) w.classList.add('age-gone')
-        w.title = (w.dataset.full || '') + (w.classList.contains('age-gone') ? ' · ' + fresh.title : '')
+        w.title = (w.dataset.full || '') + ' · ' + fresh.title
       } else if (cut()) w.classList.add('use-short')
     })
     app.querySelectorAll('.lrow .meter.mini .when[data-when]').forEach((w) => {
@@ -269,7 +285,13 @@
     return hr < 24 ? hr + 'h ago' : Math.round(hr / 24) + 'd ago'
   }
   function paintFresh(el, at) {
-    if (typeof at !== 'number') return
+    if (typeof at !== 'number') {
+      const ft = el.querySelector('.ft')
+      if (ft) ft.textContent = 'Never read'
+      el.classList.add('old')
+      el.title = 'This account’s usage hasn’t been read yet'
+      return
+    }
     el.dataset.at = String(at)
     const ago = el.querySelector('.ft')
     if (ago) {
@@ -277,7 +299,8 @@
       const m = /^(.*?)( ago)$/.exec(t)
       ago.replaceChildren(m ? m[1] : t, ...(m ? [h('span', { class: 'ft-ago', text: m[2] })] : []))
     }
-    el.classList.toggle('old', now() - at > 3600000)
+    el.classList.toggle('old', now() - at > AGE_AMBER)
+    el.classList.toggle('older', now() - at > AGE_RED)
     el.title = 'Usage as of ' + clockText(at)
   }
   function miniWhen(limit) {
@@ -295,7 +318,17 @@
     const t = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
     if (Number.isNaN(t)) return 'Reset time unknown'
     const u = until(t)
-    return u ? 'Resets in ' + u : 'Resets any moment'
+    return u ? 'Resets ' + resetWords(t) : 'Resets any moment'
+  }
+  function resetWords(t) {
+    const ms = t - now()
+    if (ms < DAY) {
+      let m = Math.max(1, Math.round(ms / 60000))
+      const hr = Math.floor(m / 60); m -= hr * 60
+      return 'in ' + [hr ? hr + ' h' : null, m ? m + ' min' : null].filter(Boolean).join(' ') + ' (' + clockText(t) + ')'
+    }
+    const d = Math.round(ms / DAY)
+    return clockText(t) + ' (in ' + d + (d === 1 ? ' day' : ' days') + ')'
   }
 
   function isOut(limit) { return !!(limit && limit.percent >= 100 && limit.resetsAt && !Number.isNaN(Date.parse(limit.resetsAt)) && Date.parse(limit.resetsAt) > now()) }
@@ -327,13 +360,52 @@
     return { chats: (s.chatPins || []).filter((c) => c.name === name), folders: (s.pins || []).filter((p) => p.name === name) }
   }
   function pinCount(name) { const p = pinsOf(name); return p.chats.length + p.folders.length }
-  function pinningOk(a) { return !!(a && a.pinning && typeof a.pinning.expiresAt === 'number' && a.pinning.expiresAt > now()) }
+  function pinningOk(a) { return !!a && !a.needsLogin }
+  const PINNING_ONLY_TIP = 'Its login becomes one to switch to again once no chat uses it the old way. Or sign it in again now.'
   function headPinButton(key, title, ic, onclick) {
     return h('button', { class: 'btn tint sm head-pin', 'data-fk': key, title, 'aria-label': title, onclick },
       h('span', { class: 'hp-word', text: 'Pin' }), icon(ic, 'sm'))
   }
   function modelName(limit) { return limit && limit.model && limit.model !== 'scoped' ? limit.model : 'Fable' }
   function folderName(p) { return String(p).split(/[\\/]/).filter(Boolean).pop() || String(p) }
+  function andList(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0] || '' }
+  function modelsOf(a) {
+    const all = ((a && a.scopedAll) || []).filter((l) => l && l.model && l.model !== 'scoped').map(modelName)
+    return [...new Set(all.length ? all : a && a.scoped ? [modelName(a.scoped)] : [])].sort()
+  }
+  function modelWords() {
+    const all = [...new Set(((state && state.accounts) || []).flatMap(modelsOf))].sort()
+    return andList(all.length ? all : ['Fable'])
+  }
+  function kaOf(a) {
+    const k = a && a.keepAlive
+    if (k && typeof k === 'object') return { on: k.on === true, paused: k.paused && typeof k.paused === 'object' ? k.paused : null, lastAt: typeof k.lastAt === 'number' ? k.lastAt : null, nextAt: typeof k.nextAt === 'number' ? k.nextAt : null }
+    return { on: k === true, paused: null, lastAt: null, nextAt: null }
+  }
+  const READ_WHY = {
+    forbidden: 'Anthropic refused access. The subscription or seat may have ended.',
+    unauthorized: 'The login was refused. Signing in again usually fixes it.',
+    network: 'Anthropic didn’t answer. It tries again by itself.',
+    rate: 'Too many requests for now. It tries again by itself.',
+    other: 'Something went wrong reading it. The log has the details.',
+  }
+  const AGE_AMBER = 30 * 60000
+  const AGE_RED = 6 * 3600000
+  function readOf(a) {
+    const r = (a && a.read && typeof a.read === 'object') ? a.read : {}
+    const lastOk = typeof r.lastOkAt === 'number' ? r.lastOkAt : a && typeof a.fetchedAtMs === 'number' ? a.fetchedAtMs : null
+    const noAccess = a && a.noAccess && typeof a.noAccess.since === 'number' ? a.noAccess.since : null
+    const failKind = typeof r.failKind === 'string' && r.failKind ? r.failKind : null
+    const failSince = failKind && typeof r.failSince === 'number' ? r.failSince : null
+    const age = lastOk === null ? null : Math.max(0, now() - lastOk)
+    const failed = noAccess !== null || !!failKind
+    return { lastOk, age, failKind, failSince, noAccess, failed,
+      level: age === null ? 'never' : age > AGE_RED ? 'red' : age > AGE_AMBER ? 'amber' : '',
+      faded: failed || (age !== null && age > AGE_RED),
+      unsure: failed || age === null || age > AGE_AMBER }
+  }
+  const noAccessWhy = (a) => 'No access since ' + clockText(a.noAccess.since) + '. The subscription or seat may have ended.'
+  const hasNoAccess = (a) => !!(a && a.noAccess && typeof a.noAccess.since === 'number')
 
   function send(type, data, key) {
     if (ex && type !== 'note') return
@@ -358,7 +430,7 @@
   function openMenu(kind, name, btn, focusIndex, again) {
     const a = ((state && state.accounts) || []).find((x) => x.name === name)
     const el = kind === 'settings' ? settingsMenu()
-      : kind === 'ac-mode' ? modeMenu() : kind === 'ac-pick' ? pickMenu() : kind === 'ac-when' ? whenMenu() : kind === 'ac-sort' ? sortMenu() : kind === 'ac-filter' ? filterMenu() : kind === 'log' ? logMenu() : kind === 'log-filter' ? logFilterMenu()
+      : kind === 'ac-mode' ? modeMenu() : kind === 'ac-pinned' ? pinnedMenu() : kind === 'ac-pinned-pick' ? pinnedPickMenu() : kind === 'ac-pick' ? pickMenu() : kind === 'ac-when' ? whenMenu() : kind === 'ac-pinned-when' ? whenMenu(true) : kind === 'ac-sort' ? sortMenu() : kind === 'ac-filter' ? filterMenu() : kind === 'log' ? logMenu() : kind === 'log-filter' ? logFilterMenu()
       : !a ? null : actionsMenu(a)
     if (!el) return
     if (again) el.classList.add('still')
@@ -407,31 +479,58 @@
   }
 
   function actionsMenu(a) {
-    const item = (ic, text, fn, cls) => h('button', { role: 'menuitem', class: cls || null, tabindex: '-1',
+    const item = (ic, text, fn, cls, tip) => h('button', { role: 'menuitem', class: cls || null, tabindex: '-1', title: tip || null,
       onclick: () => { closeMenu(false); fn() } }, icon(ic, 'sm'), h('span', { class: 'grow', text }))
+    const sw = (text, on, tip, fk, fn) => h('button', { role: 'menuitemcheckbox', class: 'set-row', 'aria-checked': String(on), tabindex: '-1', title: tip, 'data-fk': fk,
+      onclick: (e) => {
+        const b = e.currentTarget
+        const next = b.getAttribute('aria-checked') !== 'true'
+        b.setAttribute('aria-checked', String(next))
+        const knob = b.querySelector && b.querySelector('.switch')
+        if (knob) knob.setAttribute('aria-checked', String(next))
+        fn(next)
+      } },
+    h('span', { class: 'grow', text }), h('span', { class: 'switch', 'aria-hidden': 'true', 'aria-checked': String(on) }))
+    const fine = !a.needsLogin && !hasNoAccess(a)
+    const signIn = item('login', 'Sign in again', () => send('relogin', { name: a.name }), null, 'Opens the browser to sign this account in again')
+    const models = modelsOf(a)
+    const mw = andList(models)
+    const sh = sharesOf()
+    const counted = sh && sh.early ? 'at the weekly share (' + (sh.weekly >= 100 ? 'only when used up' : sh.weekly + '%') + ')' : 'once it is used up'
+    const kaNow = kaOf(a)
+    const kaTip = ['Starts the next 5-hour session as soon as one ends',
+      kaNow.paused ? 'Paused since ' + clockText(kaNow.paused.since) + ': ' + kaNow.paused.reason : null,
+      kaNow.lastAt ? 'Last started ' + clockText(kaNow.lastAt) : null,
+      kaNow.on && !kaNow.paused && kaNow.nextAt ? 'next about ' + clockText(kaNow.nextAt) : null].filter(Boolean).join(' · ')
+    const pins = pinCount(a.name)
+    const includeOn = a.includeModels !== false
     return h('div', { class: 'menu', role: 'menu', 'aria-label': 'Actions for ' + a.label, tabindex: '-1' },
       item('edit', 'Edit name & icon', () => openEdit(a)),
+      item('refresh', 'Update usage', () => send('updateAccount', { name: a.name }), null, 'Reads this account’s usage now'),
+      fine ? null : signIn,
+      item('terminal', 'Open in a terminal', () => send('openTerminal', { name: a.name }), null, 'Starts Claude Code as this account in a terminal. It appears under Pinned.'),
       pref('listView') === true
-        ? item('pin', 'Pins for ' + a.label + (pinCount(a.name) ? ' (' + pinCount(a.name) + ')' : '') + '…', () => openPinPanel(a.name))
+        ? item('pin', 'Pins for ' + a.label + (pins ? ' (' + pins + ')' : '') + '…', () => openPinPanel(a.name))
         : null,
-      item('login', 'Sign in again', () => send('relogin', { name: a.name })),
-      'pinning' in a && !pinningOk(a)
-        ? item('pin', 'Add account for pinning', () => send('addPinning', { name: a.name }))
-        : null,
+      item('list', 'Add to group…', () => groupDialog(a.name), null, 'Groups are for viewing and filtering; switching ignores them'),
       state.features && state.features.spareLogin
         ? item('pc', 'Make a login for another PC…', () => send('spareLogin', { name: a.name }))
         : null,
       state.features && state.features.transfer
         ? item('upload', 'Move to another PC…', () => send('moveOut', { name: a.name }))
         : null,
+      fine ? signIn : null,
+      models.length || (state.features && state.features.keepAlive && !a.noSession) ? h('hr') : null,
+      models.length
+        ? sw('Include ' + mw, includeOn, includeOn ? mw + '’s weekly limit counts for switching, ' + counted
+          : 'Not counted for switching: ' + mw + '’s weekly limit is ignored, and its meter is faded', 'include:' + a.name,
+        (on) => send('setIncludeModels', { name: a.name, on }))
+        : null,
       state.features && state.features.keepAlive && !a.noSession
-        ? h('button', { role: 'menuitemcheckbox', 'aria-checked': a.keepAlive ? 'true' : 'false', tabindex: '-1',
-          title: 'Starts the next 5-hour session as soon as one ends',
-          onclick: () => { closeMenu(false); send('keepAlive', { name: a.name, on: !a.keepAlive }) } },
-          icon(a.keepAlive ? 'check' : 'play', 'sm'), a.keepAlive ? 'Keep alive: on' : 'Keep alive')
+        ? sw(kaNow.paused ? 'Keep alive (paused)' : 'Keep alive', kaNow.on, kaTip, 'keepalive:' + a.name, (on) => send('setKeepAlive', { name: a.name, on }))
         : null,
       h('hr'),
-      item('trash', 'Forget account', () => send('forget', { name: a.name }), 'danger'))
+      item('trash', 'Forget account…' + (pins ? ' (' + pins + ' pinned)' : ''), () => send('forget', { name: a.name }), 'danger'))
   }
 
   function settingsMenu() {
@@ -452,17 +551,16 @@
       h('hr'),
       head('Status bar'),
       sw('statusUsage', 'Usage figures'),
-      sw('statusLoginDays', 'Days left on the logins', 'After the usage figures: the main login, then the pinning login, such as 29d · 16d'),
+      sw('statusLoginDays', 'Days left on the logins', 'After the usage figures, such as 29d'),
       h('hr'),
       head('Switching'),
       sw('confirmOrgSwitch', 'Ask before switching organization',
         'Chats that move to another organization lose Claude’s earlier thinking, so their next replies cost more'),
+      sw('approveMoves', 'Let chats move between my accounts without Claude Code asking',
+        'Otherwise Claude Code stops a chat that moves to another account and asks first (“Nothing was sent” in the VS Code panel)'),
       h('hr'),
       head('Usage'),
       sw('trackAll', 'Track every account', 'Keeps saved logins renewed in the background so their figures stay up to date'),
-      h('hr'),
-      head('Pinning'),
-      sw('askSecondLogin', 'Ask about a second login', 'After you add an account, offer a second login for pinning chats and folders'),
       h('hr'),
       head('Open Accounts in'),
       choice('accountsView', 'tab', 'An editor tab'),
@@ -472,6 +570,8 @@
         icon('history', 'sm'), 'Activity log'),
       h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); send('checkAll') } },
         icon('shield', 'sm'), 'Check everything'),
+      h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); send('restoreArchived') } },
+        icon('history', 'sm'), 'Restore archived pinning logins…'),
       h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); startTour(TOUR, true) } },
         icon('info', 'sm'), 'Take the tour'),
       h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); send('openConfig') } },
@@ -483,10 +583,10 @@
     fill.style.width = barWidth.has(key) ? barWidth.get(key) : '0%'
     fill.dataset.key = key
     const kind = /:wk$/.test(key) ? 'wk' : /:model$/.test(key) ? 'mdl' : ''
-    const name = key.replace(/:(5h|wk|model)$/, '')
+    const name = key.split(':')[0]
     const whenEl = h('div', { class: 'when' }, h('span', { class: 'dot' }), h('span', { class: 'w-long' }), h('span', { class: 'w-short' }),
-      !mini && kind === 'wk' && typeof fetchedAt === 'number'
-        ? [h('span', { class: 'w-sep', text: '·' }), h('span', { class: 'fresh w-fresh', 'data-acc': name, 'data-at': String(fetchedAt) }, icon('refresh', 'sm'), h('span', { class: 'ft' }))]
+      !mini && kind === 'wk'
+        ? [h('span', { class: 'w-sep', text: '·' }), h('span', { class: 'fresh w-fresh', 'data-acc': name, 'data-at': typeof fetchedAt === 'number' ? String(fetchedAt) : null }, icon('refresh', 'sm'), h('span', { class: 'ft' }))]
         : null)
     const el = h('div', { class: (mini ? 'meter mini' : 'meter') + (!mini && kind ? ' ' + kind : ''), 'data-key': key, 'data-label': mini ? title : null,
       'data-at': typeof fetchedAt === 'number' ? String(fetchedAt) : null },
@@ -499,36 +599,68 @@
       mini ? null : whenEl)
     fillMeter(el, limit, false)
     const fresh = el.querySelector('.fresh')
-    if (fresh) paintFresh(fresh, fetchedAt)
+    if (fresh) paintFresh(fresh, typeof fetchedAt === 'number' ? fetchedAt : null)
     return el
   }
   function fillMeter(el, limit, move) {
-    const pct = limit ? limit.percent : null
+    const key = el.dataset.key || ''
+    const a = accountByName(key.split(':')[0])
+    const rd = a ? readOf(a) : null
+    const kind = meterKind(key)
+    const off = kind === 'mdl' && !!a && a.includeModels === false
+    const share = off ? null : shareAt(kind, false)
+    const pinShare = off ? null : shareAt(kind, true)
+    const unknown = !!(limit && limit.resetSince && rd && rd.unsure)
+    const pct = limit && !unknown ? limit.percent : null
     const fill = el.querySelector('.track > i')
-    fill.className = pct === null ? '' : pct >= 100 ? 'bad' : pct >= 90 ? 'warn' : ''
-    el.classList.toggle('near', pct !== null && pct >= 90 && pct < 100)
+    const top = share === null ? 100 : share
+    const level = pct === null ? '' : pct >= top ? 'bad' : pct >= top - 10 ? 'warn' : ''
+    fill.className = level
+    el.classList.toggle('near', level === 'warn')
+    el.classList.toggle('over', level === 'bad' && pct < 100)
     el.classList.toggle('out', pct !== null && pct >= 100)
+    el.classList.toggle('faded', off || !!(rd && rd.faded))
     const target = (pct === null ? 0 : Math.min(100, Math.max(0, pct))) + '%'
     fill.dataset.target = target
     if (move) { fill.style.width = target; barWidth.set(fill.dataset.key, target) }
-    el.querySelector('.val').textContent = pct === null ? '' : pct + '%'
+    el.querySelector('.val').textContent = pct === null ? (unknown ? '–' : '') : pct + '%'
     const track = el.querySelector('.track')
     if (pct === null) track.removeAttribute('aria-valuenow')
     else track.setAttribute('aria-valuenow', String(pct))
+    let tickEl = track.querySelector('.tick')
+    if (share === null) { if (tickEl) tickEl.remove() } else {
+      if (!tickEl) { tickEl = h('b', { class: 'tick', 'aria-hidden': 'true' }); track.append(tickEl) }
+      tickEl.style.setProperty('left', share + '%')
+    }
+    const tip = off ? 'Not counted for switching'
+      : [share !== null ? 'Switches at ' + share + '%' : null, pinShare !== null ? 'pinned chats move at ' + pinShare + '%' : null].filter(Boolean).join(' · ')
+    if (tip) track.setAttribute('title', tip.charAt(0).toUpperCase() + tip.slice(1)); else track.removeAttribute('title')
     const when = el.querySelector('.when')
     when.setAttribute('data-when', limit ? JSON.stringify(limit) : '')
+    if (unknown && rd.lastOk !== null) when.setAttribute('data-lastread', String(rd.lastOk)); else when.removeAttribute('data-lastread')
     setWhen(when, limit)
+  }
+  function meterKind(key) { return /:wk$/.test(key) ? 'wk' : /:model$/.test(key) ? 'mdl' : '5h' }
+  function shareAt(kind, pinned) {
+    const sh = sharesOf()
+    if (!sh) return null
+    const early = pinned ? sh.pinnedEarly : sh.early
+    if (typeof early !== 'number') return null
+    const w = pinned ? sh.pinnedWeekly : sh.weekly
+    return kind === '5h' ? early : typeof w === 'number' && w < 100 ? w : null
   }
   function meterSpecs(a, list) {
     if (a.needsLogin) return []
     if (list) {
       return [a.noSession ? null : [a.name + ':5h', '5h Session', a.session, '5h'],
-        a.scoped ? [a.name + ':model', modelName(a.scoped) + ' limit', a.scoped, modelName(a.scoped)] : null,
+        a.scoped ? [a.name + ':model', modelName(a.scoped) + ' weekly', a.scoped, modelName(a.scoped)] : null,
         [a.name + ':wk', 'Weekly, all models', a.weekly, 'W', a.fetchedAtMs]].filter(Boolean)
     }
+    const models = (a.scopedAll || []).filter((l) => l && l.model).slice().sort((x, y) => String(x.model).localeCompare(String(y.model)))
     return [
       a.noSession ? null : [a.name + ':5h', '5h Session', a.session, '5h'],
-      a.scoped || a.noSession ? [a.name + ':model', modelName(a.scoped), a.scoped] : null,
+      ...(models.length > 1 ? models.map((l) => [a.name + ':' + String(l.model).replace(/[^A-Za-z0-9]/g, '') + ':model', modelName(l) + ' weekly', l, modelName(l)])
+        : [a.scoped || a.noSession ? [a.name + ':model', modelName(a.scoped) + ' weekly', a.scoped, modelName(a.scoped)] : null]),
       [a.name + ':wk', 'Weekly', a.weekly, undefined, a.fetchedAtMs],
     ].filter(Boolean)
   }
@@ -585,7 +717,7 @@
     const byName = new Map((state.accounts || []).map((a) => [a.name, a]))
     app.querySelectorAll('.fresh[data-acc]').forEach((el) => {
       const a = byName.get(el.dataset.acc)
-      if (a && typeof a.fetchedAtMs === 'number') paintFresh(el, a.fetchedAtMs)
+      if (a) paintFresh(el, typeof a.fetchedAtMs === 'number' ? a.fetchedAtMs : null)
     })
     app.querySelectorAll('.u-hint[data-acc]').forEach((el) => {
       const hint = weeklyHint(byName.get(el.dataset.acc))
@@ -596,19 +728,21 @@
   function loginWords(main, pin) {
     const one = (name, at) => { const left = loginLeft(at); return left ? name + (left.level === 'bad' ? ': ended.' : ': ' + left.text + ' left.') : null }
     return [typeof main === 'number' ? one('Main login', main) : null,
-      pin === null ? null : pin === '' ? 'No pinning login.' : one('Pinning login', pin)].filter(Boolean).join(' ')
+      pin === null || pin === '' ? null : one('Pinning login', pin)].filter(Boolean).join(' ')
   }
   const pinField = (a) => (!('pinning' in a) ? null : a.pinning ? a.pinning.expiresAt : '')
+  const mainEnd = (a) => (a.needsLogin && !a.pinningOnly ? 0 : a.loginExpiresAt)
 
   const SVGNS = 'http://www.w3.org/2000/svg'
   const FULL_DAYS = 30
   const STROKE = 1
   function svgEl(tag, cls) { const e = document.createElementNS(SVGNS, tag); if (cls) e.setAttribute('class', cls); return e }
   function validityStroke(a) {
-    if (typeof a.loginExpiresAt !== 'number') return null
+    const until = a.pinningOnly ? (a.pinning && a.pinning.expiresAt) : mainEnd(a)
+    if (typeof until !== 'number' || until <= 0) return null
     const svg = svgEl('svg', 'vstroke')
     svg.setAttribute('aria-hidden', 'true')
-    svg.dataset.main = String(a.loginExpiresAt)
+    svg.dataset.main = String(until)
     svg.append(svgEl('rect', 'vs-line'))
     return svg
   }
@@ -702,18 +836,21 @@
     ['order', 'Your order', 'sort-order', 'Pick it to drag accounts into place'],
     ['session', 'Most session limits', 'hourglass', ''],
     ['weekly', 'Most weekly limits', 'calendar', ''],
-    ['reset', 'Soonest reset', 'timer-reset', ''],
+    ['model', 'Most MODEL limits', 'sparkle', ''],
+    ['reset', 'Soonest session reset', 'timer-reset', ''],
+    ['reset-weekly', 'Soonest weekly reset', 'clock', ''],
     ['name', 'A → Z', 'sort-az', ''],
   ]
+  const sortTitle = (t) => t.replace('MODEL', modelWords())
   const sortOf = () => SORTS.find((x) => x[0] === find.sort) || SORTS[0]
-  const sortLabel = () => sortOf()[1]
+  const sortLabel = () => sortTitle(sortOf()[1])
   function sortMenu() {
     const m = h('div', { class: 'menu choices-menu sort-menu', role: 'menu', 'aria-label': 'Sort accounts', tabindex: '-1' },
       SORTS.map(([v, title, ic, tip]) => h('button', { role: 'menuitemradio', 'aria-checked': String(v === find.sort), tabindex: '-1',
         title: tip ? (v === find.sort ? 'Drag cards or rows to change it' : tip) : null,
         onclick: () => { closeMenu(false); find.sort = v; renderSafely() } },
       h('span', { class: 'mi-check' }, v === find.sort ? icon('check', 'sm') : null),
-      icon(ic, 'sm'), h('span', { class: 'grow mi-name', text: title }))))
+      icon(ic, 'sm'), h('span', { class: 'grow mi-name', text: sortTitle(title) }))))
     m.append(h('hr'), h('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(false); reorderDialog() } },
       h('span', { class: 'mi-check' }), icon('grip', 'sm'), h('span', { class: 'grow', text: 'Reorder accounts…' })))
     return m
@@ -725,27 +862,37 @@
     h('span', { class: 'mi-check' }, find.filter === k ? icon('check', 'sm') : null),
     h('span', { class: 'grow mi-name', text }), h('span', { class: 'mi-n', text: String(n) }))
     const kids = []
+    const kindOf = (k) => (k === 'all' ? 0 : /^(org|grp):/.test(k) ? 1 : 2)
     opts.forEach((o, i) => {
-      if (i && (o[0] === 'pin' ? false : o[0].startsWith('org:') && !opts[i - 1][0].startsWith('org:'))) kids.push(h('hr'))
+      if (i && kindOf(o[0]) !== kindOf(opts[i - 1][0])) kids.push(h('hr'))
       kids.push(row(o))
     })
     return h('div', { class: 'menu choices-menu filter-menu', role: 'menu', 'aria-label': 'Filter accounts', tabindex: '-1' }, kids)
   }
 
   function used(a, which) {
+    if (readOf(a).failed) return 101
+    if (which === 'model') {
+      const ms = ((a.scopedAll && a.scopedAll.length ? a.scopedAll : [a.scoped]) || []).filter((l) => l && typeof l.percent === 'number')
+      if (ms.length) return Math.max(...ms.map((l) => (l.resetSince && readOf(a).unsure ? 101 : l.percent)))
+      return a.session || a.weekly ? 0 : 100
+    }
     const l = a[which]
-    if (l) return l.percent
+    if (l) return l.resetSince && readOf(a).unsure ? 101 : l.percent
     return a.session || a.weekly ? 0 : 100
   }
-  function nextReset(a) {
-    const ts = [a.session, a.weekly].filter((l) => l && l.resetsAt).map((l) => Date.parse(l.resetsAt)).filter((t) => t > now())
+  function nextReset(a, which) {
+    if (readOf(a).failed) return Infinity
+    const ts = [which === 'weekly' ? a.weekly : a.session].filter((l) => l && l.resetsAt).map((l) => Date.parse(l.resetsAt)).filter((t) => t > now())
     return ts.length ? Math.min(...ts) : Infinity
   }
   function sortKey(a, key) {
     switch (key) {
       case 'session': return used(a, 'session')
       case 'weekly': return used(a, 'weekly')
-      case 'reset': return nextReset(a)
+      case 'model': return used(a, 'model')
+      case 'reset': return nextReset(a, 'session')
+      case 'reset-weekly': return nextReset(a, 'weekly')
       case 'name': return String(a.label).toLowerCase()
       default: return 0
     }
@@ -753,11 +900,25 @@
   function matches(a) {
     const q = find.q.trim().toLowerCase()
     if (q && ![a.label, a.name, a.email, a.org, orgLabel(a)].some((x) => x && String(x).toLowerCase().includes(q))) return false
-    if (find.filter === 'pin') return pinningOk(a)
-    if (find.filter === 'nopin') return !pinningOk(a)
+    if (find.filter === 'pin') return pinCount(a.name) > 0
+    if (find.filter === 'nopin') return pinCount(a.name) === 0
+    if (find.filter === 'attention') return needsAttention(a)
+    if (find.filter === 'near') return nearLimit(a)
     if (find.filter.startsWith('org:')) return grpName(a) === find.filter.slice(4)
+    if (find.filter.startsWith('grp:')) return groupsOf(a).includes(find.filter.slice(4))
     return true
   }
+  const groupsOf = (a) => (Array.isArray(a && a.groups) ? a.groups.filter((g) => typeof g === 'string') : [])
+  function limitsOf(a) {
+    if (a.needsLogin || readOf(a).failed) return []
+    const rd = readOf(a)
+    return [a.session, a.weekly, ...((a.scopedAll && a.scopedAll.length ? a.scopedAll : [a.scoped]) || [])]
+      .filter((l) => l && typeof l.percent === 'number' && !(l.resetSince && rd.unsure))
+  }
+  function needsAttention(a) {
+    return !!a.needsLogin || readOf(a).failed || !!(kaOf(a).on && kaOf(a).paused) || limitsOf(a).some((l) => l.percent >= 100)
+  }
+  const nearLimit = (a) => limitsOf(a).some((l) => l.percent >= 90)
   function layoutOf() {
     const all = (state && state.accounts) || []
     refreshGroups(all)
@@ -788,9 +949,13 @@
     refreshGroups(accounts)
     const count = (fn) => accounts.filter(fn).length
     const list = [['all', 'All', accounts.length]]
-    if (accounts.some((a) => 'pinning' in a)) list.push(['pin', 'Has a pinning login', count(pinningOk)], ['nopin', 'Needs a pinning login', count((a) => !pinningOk(a))])
     const orgs = [...new Set(accounts.map(grpName))].sort((x, y) => (groupRank(x) - groupRank(y)) || x.localeCompare(y, undefined, { sensitivity: 'base' }))
     if (orgs.length > 1) for (const o of orgs) list.push(['org:' + o, o, count((a) => grpName(a) === o)])
+    const groups = [...new Set([...((state && Array.isArray(state.groups)) ? state.groups : []), ...accounts.flatMap(groupsOf)])]
+      .filter((g) => typeof g === 'string' && g).sort((x, y) => x.localeCompare(y, undefined, { sensitivity: 'base' }))
+    for (const g of groups) list.push(['grp:' + g, g, count((a) => groupsOf(a).includes(g))])
+    list.push(['attention', 'Needs attention', count(needsAttention)], ['near', 'Near a limit (90%+)', count(nearLimit)],
+      ['pin', 'Has pinned chats', count((a) => pinCount(a.name) > 0)], ['nopin', 'No pinned chats', count((a) => pinCount(a.name) === 0)])
     return list
   }
 
@@ -860,13 +1025,16 @@
     const hrs = Math.round(hint.left / 3600000)
     return hrs < 1 ? Math.max(1, Math.round(hint.left / 60000)) + ' min' : hrs + ' h'
   }
-  function hintText(hint) { return hint.unused + '% weekly unused, reset: ' + hintDur(hint) }
+  function hintText(hint) { return hint.unused + '% of this week unused · resets in ' + hintDur(hint) }
   function hintFull(hint) {
     return hint.unused + '% of this week’s allowance is unused and it resets in ' + hintDur(hint) + ', so now is a good time to use it'
   }
   function money(n) { return Number.isInteger(n) ? String(n) : n.toFixed(2) }
   const noteStamp = {
     hint: (a) => 'wk:' + ((a.weekly && a.weekly.resetsAt) || ''),
+    read: (a) => 'rd:' + readOf(a).failKind + ':' + readOf(a).failSince,
+    ka: (a) => 'ka:' + ((kaOf(a).paused && kaOf(a).paused.since) || ''),
+    next: (a) => String(a.nextKey || ''),
     extra: (a) => { const d = new Date(now()); return 'mo:' + d.getFullYear() + '-' + (d.getMonth() + 1) + (a.extra.used >= a.extra.limit ? ':full' : '') },
   }
   const noteHidden = (a, kind) => { const d = pref('dismissedNotes'); return !!(d && typeof d === 'object' && d[a.name + ':' + kind] === noteStamp[kind](a)) }
@@ -891,23 +1059,127 @@
     const cur = (x && x.currency) || '$'
     const showHint = hint && !noteHidden(a, 'hint')
     const showX = x && !noteHidden(a, 'extra')
+    const rd = readOf(a)
+    const kaNow = kaOf(a)
     const signIn = a.needsLogin
       ? noticeEl({ tone: 'bad', cls: 'float alert', attrs: { role: 'status' }, text: 'This account’s main login has ended.',
         buttons: [{ label: 'Sign in again', kind: 'soft', cls: 'signin-btn', icon: 'signin', title: 'Sign in again', aria: 'Sign in again to ' + a.label,
           fk: 'signin:' + a.name, onclick: () => send('relogin', { name: a.name }) }] })
-      : null
-    if (!showHint && !showX && !signIn) return null
-    const strip = (cls, kind, ic, text, full) => h('div', { class: 'u-line ' + cls, 'data-acc': kind === 'hint' ? a.name : null, title: full },
+      : hasNoAccess(a)
+        ? noticeEl({ tone: 'bad', cls: 'float alert no-access', attrs: { role: 'status' }, text: noAccessWhy(a),
+          buttons: [{ label: 'Update usage', kind: 'soft', icon: 'refresh', title: 'Read this account’s usage now', aria: 'Update usage of ' + a.label,
+            fk: 'na-update:' + a.name, onclick: () => send('updateAccount', { name: a.name }) },
+          { label: 'Sign in again', kind: 'soft', cls: 'signin-btn', icon: 'signin', title: 'Opens the browser to sign this account in again', aria: 'Sign in again to ' + a.label,
+            fk: 'signin:' + a.name, onclick: () => send('relogin', { name: a.name }) }] })
+        : null
+    const showRead = !a.needsLogin && !rd.noAccess && rd.failKind && !noteHidden(a, 'read')
+    const showKa = !a.needsLogin && kaNow.on && kaNow.paused && !noteHidden(a, 'ka')
+    const next = nextWords(a)
+    const showNext = !!next && !a.needsLogin && !rd.noAccess && !nextHidden(a)
+    const cn = cardNotes.get(a.name) || null
+    if (!showHint && !showX && !signIn && !showRead && !showKa && !showNext && !cn) return null
+    const strip = (cls, kind, ic, text, full, onX) => h('div', { class: 'u-line ' + cls, 'data-acc': kind === 'hint' ? a.name : null, title: full },
       icon(ic, 'sm'), h('span', { class: 'u-text', text }),
       h('button', { class: 'u-x', 'data-fk': 'note-x:' + kind + ':' + a.name, title: 'Hide', 'aria-label': 'Hide this note for ' + a.label,
-        onclick: () => dismissNote(a, kind), onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismissNote(a, kind) } } },
+        onclick: () => (onX || (() => dismissNote(a, kind)))(), onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); (onX || (() => dismissNote(a, kind)))() } } },
       icon('x', 'sm')))
     const out = x && x.used >= x.limit
     return h('div', { class: 'u-notes' },
+      cn ? cardNoteEl(a, cn) : null,
+      showNext ? strip('u-next', 'next', 'swap', next, next + '. Switcher picks this account when the next switch happens.', () => dismissNext(a)) : null,
+      showRead ? strip('u-read', 'read', 'alert', 'Couldn’t be read since ' + clockText(rd.failSince || now()),
+        (READ_WHY[rd.failKind] || READ_WHY.other) + (rd.lastOk ? ' Last read ' + agoText(now() - rd.lastOk) + '.' : '')) : null,
+      showKa ? strip('u-ka', 'ka', 'play', 'Keep alive paused: ' + kaNow.paused.reason, 'Keep alive paused at ' + clockText(kaNow.paused.since) + ' after two failures in a row: ' +
+        kaNow.paused.reason + '. It starts again when a reading works, or when you turn it off and on.') : null,
       showHint ? strip('u-hint', 'hint', 'sparkle', hintText(hint), hintFull(hint)) : null,
       showX ? strip('u-extra' + (out ? ' full' : ''), 'extra', 'zap', 'Extra usage: ' + cur + money(x.used) + '/' + money(x.limit) + (out ? ' · used up' : ''),
         'Extra usage this month: ' + cur + money(x.used) + ' of ' + cur + money(x.limit) + (out ? ', used up' : '')) : null,
       signIn)
+  }
+  function nextWords(a) {
+    const n = a && a.next
+    if (!n || typeof n !== 'object') return null
+    const labels = state.features && state.features.labels && Array.isArray(n.labels) ? n.labels.filter((l) => typeof l === 'string' && l) : []
+    const who = n.main && n.pinned ? 'Your chats and pinned chats' : n.main ? 'Your chats' : n.pinned ? 'Your pinned chats'
+      : labels.length ? 'Your ' + andList(labels) + ' chats' : null
+    return who ? who + ' switch here next' : null
+  }
+  const nextClosed = new Set()
+  const nextHidden = (a) => nextClosed.has(a.name + '\n' + a.nextKey) || noteHidden(a, 'next')
+  function dismissNext(a) {
+    nextClosed.add(a.name + '\n' + a.nextKey)
+    send('dismissNext', { name: a.name, key: String(a.nextKey || '') })
+    renderSafely()
+  }
+
+  const CARD_NOTE_S = 5
+  const cardNotes = new Map()
+  let cardNoteTimer = null
+  function gotCardNote(m) {
+    if (!m || typeof m.name !== 'string' || typeof m.text !== 'string') return
+    cardNotes.set(m.name, { id: m.id, text: m.text, tone: m.tone === 'fail' ? 'fail' : 'ok', left: CARD_NOTE_S, held: false })
+    patchCardNotes(m.name)
+    if (!cardNoteTimer) cardNoteTimer = setInterval(cardNoteTick, 1000)
+  }
+  function cardNoteTick() {
+    for (const [name, n] of cardNotes) {
+      if (n.tone === 'fail' || n.held) continue
+      n.left -= 1
+      if (n.left <= 0) { cardNotes.delete(name); patchCardNotes(name); continue }
+      const el = app.querySelector('.c-note[data-acc="' + CSS.escape(name) + '"]')
+      if (el) paintRing(el, n.left)
+    }
+    if (!cardNotes.size || [...cardNotes.values()].every((n) => n.tone === 'fail')) { clearInterval(cardNoteTimer); cardNoteTimer = null }
+  }
+  function dropCardNote(name) {
+    const fromKeys = document.activeElement && document.activeElement.classList && document.activeElement.classList.contains('u-x')
+    cardNotes.delete(name)
+    patchCardNotes(name)
+    if (fromKeys) {
+      const card = app.querySelector('[data-acc="' + CSS.escape(name) + '"].card')
+      const next = card && (card.querySelector('.u-x') || card.querySelector('.card-foot button:not([disabled])'))
+      if (next) next.focus({ preventScroll: true })
+    }
+  }
+  function patchCardNotes(name) {
+    const a = accountByName(name)
+    const card = a && app.querySelector('[data-acc="' + CSS.escape(name) + '"].card')
+    if (!card) return
+    const old = card.querySelector(':scope > .u-notes')
+    const next = usageNotes(a)
+    if (old && next) old.replaceWith(next)
+    else if (old) old.remove()
+    else if (next) card.append(next)
+  }
+  function paintRing(el, left) {
+    const n = el.querySelector('.ring-n')
+    if (n) n.textContent = String(left)
+    const arc = el.querySelector('.ring-arc')
+    if (arc) arc.setAttribute('stroke-dashoffset', String(+(RING_LEN * (1 - left / CARD_NOTE_S)).toFixed(2)))
+  }
+  const RING_LEN = 2 * Math.PI * 6
+  function cardNoteEl(a, n) {
+    const fail = n.tone === 'fail'
+    let ring = null
+    if (!fail) {
+      ring = h('span', { class: 'ring', 'aria-hidden': 'true' })
+      const svg = svgEl('svg', 'ring-svg')
+      svg.setAttribute('viewBox', '0 0 16 16')
+      const track = svgEl('circle', 'ring-track')
+      const arc = svgEl('circle', 'ring-arc')
+      for (const c of [track, arc]) { c.setAttribute('cx', '8'); c.setAttribute('cy', '8'); c.setAttribute('r', '6') }
+      arc.setAttribute('stroke-dasharray', RING_LEN.toFixed(2))
+      svg.append(track, arc)
+      ring.append(svg, h('span', { class: 'ring-n' }))
+    }
+    const el = h('div', { class: 'u-line c-note ' + (fail ? 'fail' : 'ok'), 'data-acc': a.name, role: fail ? 'alert' : 'status', title: n.text,
+      onmouseenter: () => { n.held = true }, onmouseleave: () => { n.held = false }, onfocusin: () => { n.held = true }, onfocusout: () => { n.held = false } },
+    fail ? icon('alert', 'sm') : ring, h('span', { class: 'u-text', text: n.text }),
+    h('button', { class: 'u-x', 'data-fk': 'note-x:card:' + a.name, title: 'Close', 'aria-label': 'Close this note for ' + a.label,
+      onclick: () => dropCardNote(a.name), onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dropCardNote(a.name) } } },
+    icon('x', 'sm')))
+    if (ring) paintRing(el, n.left)
+    return el
   }
 
   function thisChat() {
@@ -937,25 +1209,29 @@
     const switching = busy.has('switch:' + a.name)
     const named = a.label + (a.active ? ' (active account)' : '')
     const org = orgText(a.org)
-    const days = loginWords(a.loginExpiresAt, pinField(a))
+    const days = loginWords(mainEnd(a), pinField(a))
     const sw = a.active ? activeMark('btn sm l-switch')
-      : a.needsLogin
-        ? h('button', { class: 'btn soft sm l-switch signin-btn', 'data-fk': 'signin:' + a.name, title: 'Sign in again', 'aria-label': 'Sign in again to ' + a.label,
+      : a.needsLogin || a.pinningOnly
+        ? h('button', { class: 'btn soft sm l-switch signin-btn', 'data-fk': 'signin:' + a.name, title: a.pinningOnly ? PINNING_ONLY_TIP : 'Sign in again', 'aria-label': 'Sign in again to ' + a.label,
         onclick: () => send('relogin', { name: a.name }) }, icon('signin', 'sm'), h('span', { class: 'btn-text', text: 'Sign in' }))
-      : h('button', { class: 'btn primary sm l-switch', disabled: switching || null, 'data-fk': 'switch:' + a.name, title: 'Switch to ' + a.label,
-        'aria-label': (switching ? 'Switching to ' : 'Switch to ') + a.label, onclick: () => requestSwitch(a) },
+      : h('button', { class: 'btn primary sm l-switch', disabled: switching || hasNoAccess(a) || null, 'data-fk': 'switch:' + a.name, title: hasNoAccess(a) ? noAccessWhy(a) : 'Switch to ' + a.label,
+        'aria-label': (switching ? 'Switching to ' : 'Switch to ') + a.label + (hasNoAccess(a) ? ': no access' : ''), onclick: () => requestSwitch(a) },
       icon(switching ? 'refresh' : 'swap', switching ? 'sm spin' : 'sm'), h('span', { class: 'btn-text', text: switching ? 'Switching…' : 'Switch' }))
     const more = h('button', { class: 'icon-btn', 'data-menu': 'actions:' + a.name, title: 'More actions', 'aria-label': 'More actions for ' + a.label,
       'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => { e.stopPropagation(); toggleMenu('actions', a.name, e.currentTarget, e) } }, icon('kebab'))
     const bars = meterSpecs(a, true).map((m) => meter(m[0], m[1], m[2], m[3], true, m[4]))
+    const rd = readOf(a)
+    const age = a.needsLogin ? null : h('span', { class: 'fresh l-age', 'data-acc': a.name, 'data-at': typeof a.fetchedAtMs === 'number' ? String(a.fetchedAtMs) : null }, h('span', { class: 'ft' }))
+    if (age) paintFresh(age, typeof a.fetchedAtMs === 'number' ? a.fetchedAtMs : null)
     return sortable(h('article', { class: 'lrow' + (a.active ? ' live' : '') + (a.needsLogin ? ' ended' : '') + (pref('tint') ? ' tinted' : ''), style: { '--hue': hueOf(a) },
       'aria-label': named, 'data-acc': a.name },
     h('div', { class: 'l-id' }, avatar(a, 'avatar sm'),
       h('div', { class: 'l-name' },
         h('div', { class: 'name-row' }, planBadge(a.plan), h('span', { class: 'name', text: a.label, title: [a.email, org, days].filter(Boolean).join('\n') || null })),
-        org ? h('span', { class: 'sub', text: org }) : null)),
+        org || age ? h('span', { class: 'sub' }, org ? h('span', { class: 'l-org', text: org }) : null, org && age ? ' · ' : null, age) : null)),
     a.needsLogin ? h('div', { class: 'l-ended' }, icon('alert', 'sm'), h('span', { text: 'Login ended' }))
-      : h('div', { class: 'l-bars' }, bars),
+      : rd.noAccess !== null ? h('div', { class: 'l-ended l-noaccess', title: noAccessWhy(a) }, icon('alert', 'sm'), h('span', { text: 'No access since ' + clockText(rd.noAccess) }))
+        : h('div', { class: 'l-bars' + (rd.faded ? ' faded' : ''), title: rd.failKind ? 'Couldn’t be read since ' + clockText(rd.failSince || now()) + '. ' + (READ_WHY[rd.failKind] || READ_WHY.other) : null }, bars),
     h('div', { class: 'l-act' }, sw, more)), a)
   }
 
@@ -1281,11 +1557,11 @@
     const s = state
     const switching = busy.has('switch:' + a.name)
     const running = !!(a.session && !a.session.resetSince && a.session.resetsAt && Date.parse(a.session.resetsAt) > now())
-    const startBtn = s.features && s.features.startSession && !a.active && !a.needsLogin && !a.noSession
-      ? h('button', { class: 'icon-btn start' + (a.keepAlive ? ' keep' : ''), disabled: running || a.starting || null, 'data-fk': 'start:' + a.name,
+    const startBtn = s.features && s.features.startSession && !a.active && !a.needsLogin && !a.pinningOnly && !a.noSession
+      ? h('button', { class: 'icon-btn start' + (kaOf(a).on ? ' keep' : ''), disabled: running || a.starting || null, 'data-fk': 'start:' + a.name,
         title: (a.starting ? 'Starting a 5-hour session…'
           : running ? 'Session running · resets in ' + (until(Date.parse(a.session.resetsAt)) || 'a moment') : 'Start a 5-hour session') +
-          (a.keepAlive ? ' · Keep alive is on' : ''),
+          (kaOf(a).on ? (kaOf(a).paused ? ' · Keep alive is paused' : ' · Keep alive is on') : ''),
         'aria-label': (running ? '5-hour session running for ' : 'Start a 5-hour session for ') + a.label,
         onclick: () => send('startSession', { name: a.name }) },
       icon(a.starting ? 'refresh' : 'play', a.starting ? 'sm spin' : 'sm'))
@@ -1320,24 +1596,24 @@
       }
     }
     const justLive = a.active && rendered && lastLive !== null && lastLive !== a.name
-    const days = loginWords(a.loginExpiresAt, pinField(a))
+    const days = loginWords(mainEnd(a), pinField(a))
     const who = [a.email, orgText(a.org)].filter(Boolean).join(' · ')
     const named = a.label + (a.active ? ' (active account)' : '')
     return sortable(h('article', { class: 'card' + (a.active ? ' live' : '') + (justLive ? ' just-live' : '') + (pref('tint') ? ' tinted' : ''),
       style: { '--hue': hueOf(a) }, 'aria-label': named + (days ? '. ' + days : ''), 'data-named': named,
-      'data-acc': a.name, 'data-main': typeof a.loginExpiresAt === 'number' ? String(a.loginExpiresAt) : null, 'data-pin': pinField(a) === null ? null : String(pinField(a)) },
+      'data-acc': a.name, 'data-main': typeof mainEnd(a) === 'number' ? String(mainEnd(a)) : null, 'data-pin': pinField(a) === null ? null : String(pinField(a)) },
       pref('validity') === false ? null : validityStroke(a),
       h('div', { class: 'card-head', title: days || null }, avatar(a, 'avatar'),
         h('div', { class: 'ident' },
           h('div', { class: 'name-row' }, h('div', { class: 'name', text: a.label, 'data-who': who || null, title: [who, days].filter(Boolean).join('\n') || null }),
             planBadge(a.plan)),
-          h('div', { class: 'sub', text: who || a.name })),
-        h('div', { class: 'head-actions' }, startBtn, pinBtn, moreBtn)),
+          h('div', { class: 'sub', text: who || a.name, title: a.pinningOnly ? PINNING_ONLY_TIP : null })),
+        h('div', { class: 'head-actions' }, labelBtn(a), startBtn, pinBtn, moreBtn)),
       ctxGrid,
       a.needsLogin
         ? h('div', { class: 'strip-room' + (extraShown(a) ? ' with-extra' : ''), 'aria-hidden': 'true' })
         : null,
-      a.needsLogin ? null : h('div', { class: 'meters' }, meterSpecs(a).map((m) => meter(m[0], m[1], m[2], m[3], false, m[4]))),
+      a.needsLogin ? null : h('div', { class: 'meters' + (readOf(a).faded ? ' faded' : '') }, meterSpecs(a).map((m) => meter(m[0], m[1], m[2], m[3], false, m[4]))),
       h('div', { class: 'card-foot' },
         pref('cardToggles') ? toggle('Remote Control', 'Remote', !a.remoteOff, 'Remote Control for ' + a.label,
           (on) => send('remote', { name: a.name, on })) : null,
@@ -1346,8 +1622,12 @@
             (on) => send('artifacts', { name: a.name, on }))
           : null,
         a.needsLogin ? null : a.active ? activeMark('btn switch-btn')
-          : h('button', { class: 'btn primary switch-btn', disabled: switching || null, 'data-fk': 'switch:' + a.name,
-            title: 'Switch to ' + a.label, 'aria-label': (switching ? 'Switching to ' : 'Switch to ') + a.label,
+          : a.pinningOnly
+            ? h('button', { class: 'btn soft switch-btn signin-btn', 'data-fk': 'signin:' + a.name, title: PINNING_ONLY_TIP,
+              'aria-label': 'Sign in again to ' + a.label, onclick: () => send('relogin', { name: a.name }) },
+            icon('signin', 'sm'), h('span', { class: 'btn-text', text: 'Sign in' }))
+          : h('button', { class: 'btn primary switch-btn', disabled: switching || hasNoAccess(a) || null, 'data-fk': 'switch:' + a.name,
+            title: hasNoAccess(a) ? noAccessWhy(a) : 'Switch to ' + a.label, 'aria-label': (switching ? 'Switching to ' : 'Switch to ') + a.label + (hasNoAccess(a) ? ': no access' : ''),
             onclick: () => requestSwitch(a) },
           icon(switching ? 'refresh' : 'swap', switching ? 'sm spin' : 'sm'),
           h('span', { class: 'btn-text', text: switching ? 'Switching…' : 'Switch' }))),
@@ -1359,7 +1639,7 @@
     const out = []
     const u = s.update
     if (u && typeof u.version === 'string' && u.restart) {
-      out.push(h('div', { class: 'muted upd-restart', text: 'Restart extensions to finish updating to ' + u.version + '.' }))
+      out.push(h('div', { class: 'muted upd-restart', text: 'Restart extensions to finish updating to ' + u.version + '. Do it when no chat is working; nothing happens until you choose.' }))
     } else if (u && typeof u.version === 'string') {
       out.push(noticeEl({ cls: 'banner update', icon: 'info',
         body: [h('strong', { text: 'Switcher ' + u.version + ' is available. You have ' + u.current + '.' }),
@@ -1395,26 +1675,6 @@
           h('div', { class: 'muted', text: s.live.email + ' · Save it so you can come back to it any time.' })],
         buttons: [{ label: 'Save it', fk: 'banner:save', onclick: () => send('saveCurrent') }] }))
     }
-    const told = new Set()
-    for (const a of s.accounts || []) {
-      if (!('pinning' in a) || pinningOk(a) || !pinCount(a.name)) continue
-      told.add(a.label)
-      const n = pinCount(a.name)
-      const what = n === 1 ? 'Its pinned chat or folder uses' : 'Its ' + n + ' pinned chats and folders use'
-      out.push(noticeEl({ tone: 'warn', cls: 'banner', icon: 'pin',
-        body: a.pinning
-          ? [h('strong', { text: a.label + '’s pinning login has ended' }), h('div', { class: 'muted', text: what + ' the active account until you sign in again.' })]
-          : [h('strong', { text: a.label + ' needs a pinning login' }), h('div', { class: 'muted', text: what + ' the active account until it has one.' })],
-        buttons: [{ label: a.pinning ? 'Sign in again' : 'Add account for pinning', fk: 'banner:pin:' + a.name, onclick: () => send('addPinning', { name: a.name }) }] }))
-    }
-    const needs = s.window && (s.window.needsPinning || s.window.needsKey)
-    if (needs && !told.has(needs)) {
-      const a = (s.accounts || []).find((x) => x.label === needs)
-      out.push(noticeEl({ tone: 'warn', cls: 'banner', icon: 'pin',
-        body: [h('strong', { text: 'This folder is pinned to ' + needs + ', which needs a pinning login' }),
-          h('div', { class: 'muted', text: 'Chats here use the active account until it has one.' })],
-        buttons: a ? [{ label: 'Add account for pinning', fk: 'banner:needs', onclick: () => send('addPinning', { name: a.name }) }] : [] }))
-    }
     if (s.window && s.window.pinnedTo) {
       out.push(noticeEl({ cls: 'banner', icon: 'pin',
         body: h('strong', null, h('span', { class: 'nw-hide', text: 'This folder is pinned to ' }), h('span', { class: 'nw-only', text: 'Pinned to ' }), s.window.pinnedLabel),
@@ -1432,8 +1692,6 @@
         act: 'Save it', run: () => send('saveCurrent') },
       { key: 'another', done: accounts.some((a) => !a.active), text: 'Add another account',
         act: 'Add account', run: () => send('add') },
-      { key: 'pinning', done: accounts.some(pinningOk), text: 'Add a pinning login', optional: true,
-        act: 'Add', disabled: !mine, run: () => { if (mine) send('addPinning', { name: mine.name }) } },
     ]
   }
   function checklistList(withButtons) {
@@ -1469,10 +1727,42 @@
     ['switch', 'Switch to a different account', 'Work carries on, on another account'],
     ['ask', 'Ask me what to do', 'Choose an action from the VS Code notification'],
   ]
+  const AC_PINNED = [
+    ['move', 'Move to another account', 'One with room'],
+    ['ask', 'Ask me what to do', 'Choose an action from the VS Code notification'],
+    ['wait', 'Wait for its own account', 'It stays on the account it is pinned to'],
+    ['off', 'Do nothing', 'Leave the chat stopped'],
+  ]
+  const AC_PINNED_EARLY = AC_PINNED.filter(([v]) => v === 'move' || v === 'ask')
+  const AC_PINNED_PICKS = [
+    ['room', 'The account with the most limit', 'Recommended'],
+    ['order', 'The first account in my order', 'Uses accounts you chose'],
+    ['least', 'The account with the least limit left', 'Uses up what is left on nearly spent accounts first'],
+  ]
+  const PINNED_PICK_WORDS = { room: 'most limit', order: 'in my order', least: 'least limit left' }
   const EARLY_MIN = 50
   const EARLY_MAX = 90
+  const WEEKLY_MIN = 90
+  const WEEKLY_MAX = 100
+  const acWeekly = (ac) => (typeof ac.weekly === 'number' ? ac.weekly : 95)
+  const acPinnedEarly = (ac) => (ac.pinned === 'wait' || ac.pinned === 'off' || typeof ac.pinnedEarly !== 'number' ? null : ac.pinnedEarly)
+  const acPinnedWeekly = (ac) => (typeof ac.pinnedWeekly === 'number' ? ac.pinnedWeekly : acWeekly(ac))
+  const weeklyWords = (w) => (w >= WEEKLY_MAX ? 'only when the week runs out' : 'at ' + w + '%')
   const lower = (t) => t.charAt(0).toLowerCase() + t.slice(1)
   const acLabel = (list, v) => lower((list.find((x) => x[0] === v) || list[0])[1])
+  const pinRoomMax = () => (state && state.shares && typeof state.shares.pinnedMax === 'number' ? state.shares.pinnedMax : 98)
+  function sharesOf() {
+    const ac = state && state.autoContinue
+    const s = state && state.shares && typeof state.shares === 'object' ? state.shares : null
+    if (!ac && !s) return null
+    const num = (v) => (typeof v === 'number' ? v : null)
+    const early = s ? num(s.early) : num(ac.early)
+    const pinnedEarly = s ? num(s.pinnedEarly) : acPinnedEarly(ac)
+    return { mode: (s && s.mode) || (ac && ac.mode) || null, early, weekly: s && typeof s.weekly === 'number' ? s.weekly : acWeekly(ac || {}),
+      pinnedEarly, pinnedWeekly: s && typeof s.pinnedWeekly === 'number' ? s.pinnedWeekly : ac ? acPinnedWeekly(ac) : 95 }
+  }
+  const acModels = () => (typeof modelWords === 'function' ? modelWords() : 'Fable')
+  const weekShareWords = (w) => 'weekly and ' + acModels() + (w >= WEEKLY_MAX ? ' only when used up' : ' at ' + w + '%')
 
   function choiceMenu(label, list, current, pick) {
     return h('div', { class: 'menu choices-menu', role: 'menu', 'aria-label': label, tabindex: '-1' },
@@ -1490,30 +1780,72 @@
     })
   }
 
-  function whenMenu() {
+  function pinnedMenu() {
     const ac = state.autoContinue
-    let v = ac.early || 80
+    return choiceMenu('What a pinned chat does', acPinnedEarly(ac) ? AC_PINNED_EARLY : AC_PINNED, ac.pinned || 'move', (v) => { if (v !== ac.pinned || !ac.pinnedSet) send('autoContinue', { pinned: v }) })
+  }
+
+  function pinnedPickMenu() {
+    const ac = state.autoContinue
+    return choiceMenu('Which account for pinned chats', AC_PINNED_PICKS, ac.pinnedPick || ac.pick, (v) => {
+      if (v === 'order') orderDialog(null, false, true)
+      else if (v !== ac.pinnedPick || !ac.pinnedPickSet) send('autoContinue', { pinnedPick: v })
+    })
+  }
+
+  function whenMenu(pinned) {
+    const ac = state.autoContinue
+    const early = pinned ? acPinnedEarly(ac) : ac.early
+    const weekly = pinned ? acPinnedWeekly(ac) : acWeekly(ac)
+    const earlySet = pinned ? !!ac.pinnedEarlySet : true
+    const weeklySet = pinned ? !!ac.pinnedWeeklySet : !!ac.weeklySet
+    const earlyKey = pinned ? 'pinnedEarly' : 'early'
+    const weeklyKey = pinned ? 'pinnedWeekly' : 'weekly'
+    let v = early || 80
+    let w = weekly
     const value = h('span', { class: 'ws-val', text: v + '%' })
     const slider = h('input', { type: 'range', class: 'ws-range', min: String(EARLY_MIN), max: String(EARLY_MAX), step: '1',
       value: String(v), 'aria-label': 'Share of the 5-hour limit to switch at' })
     slider.addEventListener('input', () => { v = Number(slider.value); value.textContent = v + '%' })
-    slider.addEventListener('change', () => { if (ac.early && v !== ac.early) send('autoContinue', { early: v }) })
+    slider.addEventListener('change', () => { if (early && (v !== early || !earlySet)) send('autoContinue', { [earlyKey]: v }) })
+    const note = (x) => 'The 5-hour limit switches at this share, the weekly limit ' + weeklyWords(x) + ', and ' + acModels() + '’s own weekly limit too.'
+    const wValue = h('span', { class: 'ws-val', text: weeklyWords(w) })
+    const wNote = h('div', { class: 'mi-sub ws-note', text: note(w) })
+    const wSlider = h('input', { type: 'range', class: 'ws-range ws-week', min: String(WEEKLY_MIN), max: String(WEEKLY_MAX), step: '1',
+      value: String(w), 'aria-label': 'Share of the weekly limit to switch at', 'aria-valuetext': weeklyWords(w) })
+    wSlider.addEventListener('input', () => {
+      w = Number(wSlider.value)
+      wValue.textContent = weeklyWords(w)
+      wNote.textContent = note(w)
+      wSlider.setAttribute('aria-valuetext', weeklyWords(w))
+    })
+    wSlider.addEventListener('change', () => { if (w !== weekly || !weeklySet) send('autoContinue', { [weeklyKey]: w }) })
     const item = (on, title, sub, pick) => h('button', { role: 'menuitemradio', 'aria-checked': String(on), tabindex: '-1',
       onclick: () => { closeMenu(false); pick() } },
     h('span', { class: 'mi-check' }, on ? icon('check', 'sm') : null),
     h('span', { class: 'mi-text' }, h('span', { text: title }), h('span', { class: 'mi-sub', text: sub })))
-    return h('div', { class: 'menu choices-menu when-menu', role: 'menu', 'aria-label': 'When', tabindex: '-1' },
-      item(!ac.early, 'Hits its limit', 'Act once the limit has stopped the chat', () => { if (ac.early) send('autoContinue', { early: null }) }),
-      item(!!ac.early, 'Reaches a share of its limit', 'Switch early, so work doesn’t stop', () => chooseEarly(v)),
+    return h('div', { class: 'menu choices-menu when-menu', role: 'menu', 'aria-label': pinned ? 'When, for pinned chats' : 'When', tabindex: '-1' },
+      item(!early, 'Hits its limit', 'Act once the limit has stopped the chat', () => { if (early || !earlySet) send('autoContinue', { [earlyKey]: null }) }),
+      item(!!early, 'Reaches a share of its limit', 'Switch early, so work doesn’t stop',
+        () => { if (!pinned) chooseEarly(v); else choosePinnedEarly(v, early, earlySet) }),
       h('div', { class: 'ws-row' }, h('span', { class: 'ws-end', text: EARLY_MIN + '%' }), slider,
         h('span', { class: 'ws-end', text: EARLY_MAX + '%' }), value),
-      h('div', { class: 'mi-sub ws-note', text: 'The 5-hour limit switches at this share, the weekly limit at 95%.' }))
+      h('div', { class: 'ws-head' }, h('span', { text: 'Weekly limit' }), wValue),
+      h('div', { class: 'ws-row' }, h('span', { class: 'ws-end', text: WEEKLY_MIN + '%' }), wSlider,
+        h('span', { class: 'ws-end', text: WEEKLY_MAX + '%' })),
+      wNote)
   }
 
   function chooseEarly(v) {
     const ac = state.autoContinue
     if (ac.mode === 'switch' || ac.mode === 'ask') send('autoContinue', { early: v })
     else switchDialog({ early: v })
+  }
+
+  function choosePinnedEarly(v, early, earlySet) {
+    const ac = state.autoContinue
+    if (ac.pinned === 'wait' || ac.pinned === 'off') send('autoContinue', { pinnedEarly: v, pinned: 'move' })
+    else if (v !== early || !earlySet) send('autoContinue', { pinnedEarly: v })
   }
 
   function pickMenu() {
@@ -1552,11 +1884,15 @@
     if (on) on.focus()
   }
 
-  function orderDialog(extra, replace) {
+  function orderDialog(extra, replace, pinned) {
     const accounts = state.accounts || []
     const ac = state.autoContinue
-    let order = (ac.order || []).filter((n) => accounts.some((a) => a.name === n))
-    if (!order.length) order = accounts.filter((a) => !a.needsLogin).map((a) => a.name)
+    const ready = new Set(ac.pinnedReady || [])
+    const canPin = (n) => ready.has(n) && accounts.some((a) => a.name === n)
+    const off = new Set(pinned ? (ac.pinnedOff || []).filter(canPin) : [])
+    let order = pinned ? (ac.pinnedOrder || []).filter((n) => canPin(n) && !off.has(n)) : (ac.order || []).filter((n) => accounts.some((a) => a.name === n))
+    if (pinned) order = order.concat(accounts.filter((a) => canPin(a.name) && !order.includes(a.name) && !off.has(a.name)).map((a) => a.name))
+    else if (!order.length) order = accounts.filter((a) => !a.needsLogin && !a.pinningOnly).map((a) => a.name)
     let dragging = null
     const tid = uid()
     const list = h('div', { class: 'order-list' })
@@ -1564,7 +1900,8 @@
     const draw = () => {
       const row = (a, i) => {
         const on = i !== null
-        const why = [a.active ? 'in use now' : null, a.needsLogin ? 'needs signing in' : null, on ? null : 'never switched to'].filter(Boolean)
+        const why = (pinned ? [on ? null : off.has(a.name) ? 'switched off' : 'needs signing in']
+          : [a.active ? 'in use now' : null, a.needsLogin || a.pinningOnly ? 'needs signing in' : null, on ? null : 'never switched to']).filter(Boolean)
         const r = h('div', { class: 'order-row' + (on ? '' : ' off') + (pref('tint') ? ' tinted' : ''), style: { '--hue': hueOf(a) }, 'data-sk': 'ro:' + a.name, draggable: on ? 'true' : null },
           h('span', { class: 'grip', title: on ? 'Drag to reorder' : null }, on ? icon('grip', 'sm') : null),
           h('span', { class: 'rank', text: on ? String(i + 1) : '' }),
@@ -1574,8 +1911,11 @@
             'data-fk': 'oo:up:' + a.name, onclick: () => move(i, i - 1) }, icon('up', 'sm')) : null,
           on ? h('button', { class: 'icon-btn order-move', title: 'Later', 'aria-label': 'Move ' + a.label + ' later', disabled: i === order.length - 1 || null,
             'data-fk': 'oo:down:' + a.name, onclick: () => move(i, i + 1) }, icon('down', 'sm')) : null,
-          h('button', { class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': (on ? 'Leave out ' : 'Include ') + a.label, 'data-fk': 'oo:on:' + a.name,
-            onclick: () => { order = on ? order.filter((n) => n !== a.name) : order.concat([a.name]); draw() } }))
+          pinned && !on && !off.has(a.name) ? null : h('button', { class: 'switch', role: 'switch', 'aria-checked': String(on), 'aria-label': (on ? 'Leave out ' : 'Include ') + a.label, 'data-fk': 'oo:on:' + a.name,
+            onclick: () => {
+              if (on) { order = order.filter((n) => n !== a.name); if (pinned) off.add(a.name) } else { order = order.concat([a.name]); off.delete(a.name) }
+              draw()
+            } }))
         if (on) {
           r.addEventListener('dragstart', (e) => { dragging = a.name; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move' })
           r.addEventListener('dragend', () => { dragging = null; draw() })
@@ -1600,13 +1940,17 @@
     }
     draw()
     showDialog(h('div', { class: 'dialog wide', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid },
-      h('div', null, h('h3', { id: tid, text: 'Switch order' }),
-        h('p', { text: 'It moves to the first account here that has room, so it comes back to an earlier one once that has reset. ' +
-          'Accounts switched off are never used. If none has room, it waits for the first one to reset.' })),
+      pinned ? h('div', null, h('h3', { id: tid, text: 'Order for pinned chats' }),
+        h('p', { text: 'Pinned chats move only to accounts switched on, in this order. A pinned chat at its limit goes to the first one that isn\'t used up, ' +
+          'and stays pinned there. New ones are added at the end, switched on.' }))
+        : h('div', null, h('h3', { id: tid, text: 'Switch order' }),
+          h('p', { text: 'It moves to the first account here that has room, so it comes back to an earlier one once that has reset. ' +
+            'Accounts switched off are never used. If none has room, it waits for the first one to reset.' })),
       list,
       h('div', { class: 'actions' }, h('button', { class: 'btn ghost', onclick: closeEdit }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: () => {
-          send('autoContinue', Object.assign({ pick: 'order', order: order.slice() }, extra || {}))
+          if (pinned) send('autoContinue', { pinnedPick: 'order', pinnedOrder: order.slice(), pinnedOff: [...off].filter((n) => !order.includes(n)) })
+          else send('autoContinue', Object.assign({ pick: 'order', order: order.slice() }, extra || {}))
           closeEdit()
         } }, 'Save'))), { replace: !!replace })
   }
@@ -1615,46 +1959,62 @@
     const s = state
     const ac = s.autoContinue
     if (!ac || !s.features || !s.features.autoContinue) return null
-    const chip = (kind, text) => h('button', { class: 'chip', 'data-menu': kind + ':x', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
-      onclick: (e) => toggleMenu(kind, 'x', e.currentTarget, e) }, h('span', { text }), icon('down', 'sm'))
-    const sentence = h('div', { class: 'ac-row sentence' },
-      h('span', { text: 'When a chat' }), chip('ac-when', ac.early ? 'reaches ' + ac.early + '% of its limit' : 'hits its limit'),
-      h('span', { class: 'comma', text: ',' }),
-      chip('ac-mode', acLabel(ac.early ? AC_EARLY_MODES : AC_MODES, ac.mode)),
-      ac.mode === 'switch' ? h('span', { text: 'using' }) : null,
-      ac.mode === 'switch' ? chip('ac-pick', acLabel(AC_PICKS, ac.pick)) : null,
-      ac.mode === 'switch' && ac.pick === 'order' ? h('button', { class: 'linkbtn', 'data-fk': 'ac:order', onclick: () => orderDialog() }, 'Edit order') : null)
     const waiting = ac.waiting && ac.waiting.length
       ? h('div', { class: 'pin-list ac-wait' }, ac.waiting.map((w) => h('div', { class: 'pin-row' }, icon('clock', 'sm'),
         h('div', { class: 'grow' }, h('span', { class: 'path ltr', text: w.title }),
-          h('span', { class: 'who', text: ac.mode === 'off' ? 'won\'t continue at ' + w.at + ' while this is set to Do nothing'
+          h('span', { class: 'who', text: (w.pinned && ac.pinned === 'off') || (ac.mode === 'off' && !(w.pinned && (ac.pinned !== 'wait' || ac.pinnedSet))) ? 'won\'t continue at ' + w.at + ' while this is set to Do nothing'
             : 'continues at ' + w.at + (w.on ? ' on ' + w.on : '') })),
         h('button', { class: 'btn soft-danger sm', 'data-fk': 'ac:cancel:' + w.id, onclick: () => send('cancelContinue', { id: w.id }) }, 'Cancel'))))
       : null
+    const noRoom = ac.noRoom && ac.noRoom.length
+      ? h('div', { class: 'pin-list ac-wait ac-noroom' }, ac.noRoom.map((n) => h('div', { class: 'pin-row' }, icon('info', 'sm'),
+        h('div', { class: 'grow' }, h('span', { class: 'path ltr', text: n.what }),
+          h('span', { class: 'who', text: 'No account has room for its chats' + (n.blocking ? ' (' + n.blocking + ')' : '') + ', so they stay until the limit (since ' + n.since + ')' })))))
+      : null
     const how = h('details', { class: 'how' }, h('summary', null, icon('info', 'sm'), 'How it works'),
       h('p', { text: 'Switcher for Claude Code sends the stopped chat one note asking it to continue, and the chat picks up by itself, ' +
-        'right there in the panel. A switch needs no reload. Chats in a pinned folder always wait for their own account, and a weekly ' +
-        'limit is never waited out. If a chat answers the note instead of continuing, you can let it trust these notes from then on. ' +
-        'Set to Do nothing, it continues nothing, not even a chat already waiting for its reset.' }))
-    const pick = ac.mode === 'switch' ? (ac.pick === 'order' ? 'my order' : 'most limit') : null
-    const step = (ic, text, sub) => h('span', { class: 'step' }, icon(ic, 'sm'), h('span', { text }),
-      sub ? h('span', { class: 'step-sub', text: '· ' + sub }) : null)
+        'right there in the panel. A switch needs no reload. A pinned chat follows its own choice: it can move to another account ' +
+        'that has room, and then stays pinned there. It picks the one with the most limit, the first in its own order, ' +
+        'or the one with the least limit left, and uses an account until 98% of its limits are used. A weekly limit is never waited out. If a chat answers the note instead of continuing, you can let it trust these notes from then on. ' +
+        'Set to Do nothing, it continues no chat that isn\'t pinned, not even one already waiting for its reset.' }))
+    const step = (ic, text) => h('span', { class: 'step' }, icon(ic, 'sm'), h('span', { text }))
+    const setting = (kind, ic, text, label, cls) => h('button', { class: 'step step-btn' + (cls ? ' ' + cls : ''), 'data-menu': kind + ':x',
+      'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label + '. Change', onclick: (e) => toggleMenu(kind, 'x', e.currentTarget, e) },
+    ic ? icon(ic, 'sm') : null, h('span', { class: 'step-text', text }), icon('down', 'sm'))
     const arrow = () => h('span', { class: 'step-arrow', 'aria-hidden': 'true', text: '→' })
-    const action = {
-      switch: step('swap', 'Switch account', pick),
-      wait: step('clock', 'Wait for the reset'),
-      ask: step('info', 'Ask me'),
-      off: step('x', 'Do nothing'),
-    }[ac.mode] || step('info', acLabel(AC_MODES, ac.mode))
-    const result = ac.mode === 'switch' || ac.mode === 'wait' ? step('check', 'Chat continues')
-      : ac.mode === 'ask' ? step('check', 'You choose') : null
-    const steps = h('div', { class: 'ac-row ac-steps' },
-      step('zap', ac.early ? 'At ' + ac.early + '%' : 'At the limit'), arrow(), action,
-      result ? arrow() : null, result,
-      h('button', { class: 'btn soft sm ac-edit', 'aria-expanded': String(acEditing), 'data-fk': 'ac:edit',
-        onclick: () => { acEditing = !acEditing; renderSafely() } }, acEditing ? 'Done' : 'Edit'))
+    const join = (main, sub) => (sub ? h('span', { class: 'step-join' }, main, sub) : main)
+    const result = (v) => (v === 'switch' || v === 'wait' || v === 'move' ? step('check', 'Chat continues') : v === 'ask' ? step('check', 'You choose') : null)
+    const row = (cls, when, action, more) => h('div', { class: 'ac-row ac-steps' + cls }, when, arrow(), action,
+      result(more.v) ? arrow() : null, result(more.v), more.edit)
+    const editOrder = (fk, fn) => h('button', { class: 'linkbtn ac-order', 'data-fk': fk, onclick: fn }, 'Edit order')
+
+    const MAIN_STEPS = { switch: ['swap', 'Switch account'], wait: ['clock', 'Wait for the reset'], ask: ['info', 'Ask me'], off: ['x', 'Do nothing'] }
+    const [mi, mt] = MAIN_STEPS[ac.mode] || ['info', acLabel(AC_MODES, ac.mode)]
+    const steps = row('',
+      setting('ac-when', 'zap', ac.early ? 'At ' + ac.early + '% · ' + weekShareWords(acWeekly(ac)) : 'At the limit',
+        'When: ' + (ac.early ? 'at ' + ac.early + '% of the limit, ' + weekShareWords(acWeekly(ac)) : 'at the limit')),
+      join(setting('ac-mode', mi, mt, 'What to do: ' + acLabel(ac.early ? AC_EARLY_MODES : AC_MODES, ac.mode)),
+        ac.mode === 'switch' ? setting('ac-pick', null, '· ' + (ac.pick === 'order' ? 'my order' : 'most limit'), 'Using: ' + acLabel(AC_PICKS, ac.pick), 'step-pick') : null),
+      { v: ac.mode, edit: ac.mode === 'switch' && ac.pick === 'order' ? editOrder('ac:order', () => orderDialog()) : null })
+
+    const PINNED_STEPS = { move: ['swap', 'Move to another account'], ask: ['info', 'Ask me'], wait: ['clock', 'Wait for its own account'], off: ['x', 'Do nothing'] }
+    const pinned = PINNED_STEPS[ac.pinned] ? ac.pinned : 'move'
+    const pinnedEarly = acPinnedEarly(ac)
+    const pinnedPick = ac.pinnedPick || ac.pick
+    const pinnedSteps = row(' ac-pinned-steps',
+      setting('ac-pinned-when', 'pin', pinnedEarly ? 'Pinned chat at ' + pinnedEarly + '% · ' + weekShareWords(acPinnedWeekly(ac)) : 'Pinned chat at its limit',
+        'When a pinned chat: ' + (pinnedEarly ? 'at ' + pinnedEarly + '% of its limit, ' + weekShareWords(acPinnedWeekly(ac)) : 'at its limit')),
+      join(setting('ac-pinned', PINNED_STEPS[pinned][0], PINNED_STEPS[pinned][1], 'What a pinned chat does: ' + acLabel(AC_PINNED, pinned)),
+        pinned === 'move' ? setting('ac-pinned-pick', null, '· ' + PINNED_PICK_WORDS[pinnedPick], 'Which account for pinned chats: ' + acLabel(AC_PINNED_PICKS, pinnedPick), 'step-pick') : null),
+      { v: pinned, edit: pinned === 'move' && ac.pinnedPick === 'order' ? editOrder('ac:pinned-order', () => orderDialog(null, false, true)) : null })
+    const words = acModels()
+    const mainNote = ac.early ? null : h('div', { class: 'ac-note muted', text: 'Weekly and ' + words + ': only when used up.' })
+    const pinNote = pinned === 'move' || pinned === 'ask'
+      ? h('div', { class: 'ac-note muted', text: (pinnedEarly ? '' : 'Weekly and ' + words + ': only when used up. ') +
+        'A pinned chat moves only to an account under ' + pinRoomMax() + '% of its limits.' })
+      : null
     return h('section', null, h('div', { class: 'section-head' }, h('h2', { text: 'Auto-continue After Limits' })),
-      steps, acEditing ? sentence : null, waiting, how)
+      steps, mainNote, pinnedSteps, pinNote, waiting, noRoom, how)
   }
 
   function waitStrip(c, key) {
@@ -1662,35 +2022,183 @@
       buttons: [{ label: 'Reopen now', kind: 'soft', fk: key, onclick: () => reopenNowDialog(c) }] })
   }
 
+  function labelsOf(kind, key) {
+    const l = state && state.labels
+    if (!l) return []
+    const m = kind === 'account' ? l.accounts : kind === 'chat' ? l.chats : l.folders
+    return (m && m[key]) || []
+  }
+
+  const labelsOn = () => !!(state && state.labels && !(state.features && state.features.labels === false))
+  function labelLine(kind, key, name) {
+    if (!labelsOn()) return null
+    const list = labelsOf(kind, key)
+    const what = kind === 'account' ? 'which pinned chats this account takes' : 'which accounts this ' + (kind === 'chat' ? 'chat' : 'folder\'s chats') + ' may move to'
+    return h('button', { class: 'label-line' + (list.length ? '' : ' none'), 'data-fk': 'labels:' + kind + ':' + key,
+      title: 'Move labels: ' + what + '. Click to edit.',
+      'aria-label': 'Move labels for ' + name + ': ' + (list.length ? list.join(', ') : 'none') + '. Edit',
+      onclick: (e) => { e.stopPropagation(); labelDialog(kind, key, name) } },
+    icon('tag', 'sm'),
+    h('span', { class: list.length ? 'label-names' : 'label-add', text: list.length ? list.join(' · ') : 'Add a move label' }))
+  }
+
+  function labelBtn(a) {
+    if (!labelsOn()) return null
+    const list = labelsOf('account', a.name)
+    const n = list.length
+    const tip = n ? 'Move labels: ' + list.join(' · ') + '. Click to edit.' : 'Add a move label'
+    return h('button', { class: 'icon-btn label-btn' + (n ? ' has' : ''), 'data-fk': 'labelbtn:' + a.name, title: tip,
+      'aria-label': (n ? 'Move labels for ' + a.label + ': ' + list.join(', ') + '. Edit' : 'Add a move label to ' + a.label),
+      onclick: (e) => { e.stopPropagation(); labelDialog('account', a.name, a.label) } },
+    icon('tag', 'sm'), n ? h('span', { class: 'pin-count label-count', 'aria-hidden': 'true', text: n > 99 ? '99+' : String(n) }) : null)
+  }
+
+  function labelDialog(kind, key, name) {
+    const tid = uid()
+    let list = labelsOf(kind, key).slice()
+    const has = (t) => list.some((x) => x.toLowerCase() === t.toLowerCase())
+    const chips = h('div', { class: 'label-chips' })
+    const offer = h('div', { class: 'label-offer' })
+    const input = h('input', { class: 'label-input', type: 'text', maxlength: '24', placeholder: 'New label', 'aria-label': 'New label' })
+    const add = (t) => {
+      const v = String(t || '').replace(/\s+/g, ' ').trim()
+      if (v && v.length <= 24 && !has(v) && list.length < 12) list.push(v)
+      input.value = ''
+      draw()
+      input.focus()
+    }
+    const draw = () => {
+      chips.replaceChildren(...(list.length ? list.map((l) => h('span', { class: 'label-chip big' }, h('span', { text: l }),
+        h('button', { class: 'label-x', title: 'Remove ' + l, 'aria-label': 'Remove the label ' + l,
+          onclick: () => { list = list.filter((x) => x !== l); draw() } }, icon('x', 'sm'))))
+        : [h('span', { class: 'label-none', text: 'No labels' })]))
+      const others = ((state.labels && state.labels.all) || []).filter((l) => !has(l))
+      offer.replaceChildren(...(others.length ? [h('span', { class: 'label-offer-head', text: 'Your labels:' }),
+        ...others.map((l) => h('button', { class: 'label-chip pick', title: 'Add ' + l, onclick: () => add(l) }, '+ ' + l))] : []))
+    }
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add(input.value) } })
+    draw()
+    const text = kind === 'account'
+      ? 'A pinned chat moves only to accounts that share one of its labels. An account with no label takes only chats with no label.'
+      : (kind === 'chat' ? 'This chat moves' : 'Chats in this folder move') +
+        ' only to accounts that share one of its labels. With no label, only to accounts with no label.'
+    showDialog(h('div', { class: 'dialog label-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid },
+      xBtn(closeEdit),
+      h('div', null, h('h3', { id: tid, text: 'Move labels: ' + name }), h('p', { text })),
+      chips,
+      h('div', { class: 'label-new' }, input, h('button', { class: 'btn soft sm', onclick: () => add(input.value) }, 'Add')),
+      offer,
+      h('div', { class: 'actions' }, h('button', { class: 'btn ghost', onclick: closeEdit }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: () => {
+          if (input.value.trim()) add(input.value)
+          send('setLabels', { kind, key, labels: list })
+          closeEdit()
+        } }, 'Save'))))
+    input.focus()
+  }
+
+  const GROUP_NAME_MAX = 32
+  function groupDialog(name) {
+    const tid = uid()
+    const acc = () => accountByName(name) || { name, label: name, groups: [] }
+    const list = h('div', { class: 'order-list group-list' })
+    const input = h('input', { class: 'label-input', type: 'text', maxlength: String(GROUP_NAME_MAX), placeholder: 'New group', 'aria-label': 'New group name' })
+    const mine = new Set(groupsOf(acc()))
+    const created = new Set()
+    const allGroups = () => [...new Set([...((state && Array.isArray(state.groups)) ? state.groups : []), ...created, ...mine])]
+      .filter((g) => typeof g === 'string' && g).sort((x, y) => x.localeCompare(y, undefined, { sensitivity: 'base' }))
+    const members = (g) => ((state && state.accounts) || []).filter((x) => x.name === name ? mine.has(g) : groupsOf(x).includes(g)).length
+    const draw = () => {
+      const gs = allGroups()
+      list.replaceChildren(...(gs.length ? gs.map((g) => {
+        const on = mine.has(g)
+        const n = members(g)
+        return h('div', { class: 'order-row group-row' + (on ? '' : ' off') },
+          h('span', { class: 'grow nm', text: g }),
+          h('span', { class: 'muted g-n', text: n === 1 ? '1 account' : n + ' accounts' }),
+          n === 0 ? h('button', { class: 'icon-btn', 'data-fk': 'grp-del:' + g, title: 'Delete the group ' + g, 'aria-label': 'Delete the empty group ' + g,
+            onclick: () => { created.delete(g); send('groupDelete', { group: g }); if (state && Array.isArray(state.groups)) state.groups = state.groups.filter((x) => x !== g); draw() } }, icon('trash', 'sm')) : null,
+          h('button', { class: 'switch', role: 'switch', 'aria-checked': String(on), 'data-fk': 'grp:' + g,
+            'aria-label': acc().label + ' in ' + g, title: on ? 'Take ' + acc().label + ' out of ' + g : 'Put ' + acc().label + ' in ' + g,
+            onclick: () => {
+              if (on) { mine.delete(g); send('groupRemove', { name, group: g }) } else { mine.add(g); send('groupAdd', { name, group: g }) }
+              draw()
+            } }))
+      }) : [h('span', { class: 'label-none', text: 'No groups yet' })]))
+    }
+    const add = () => {
+      const g = String(input.value || '').replace(/\s+/g, ' ').trim()
+      input.value = ''
+      if (!g || g.length > GROUP_NAME_MAX) return
+      const same = allGroups().find((x) => x.toLowerCase() === g.toLowerCase())
+      const group = same || g
+      if (!same) { created.add(group); send('groupCreate', { group }) }
+      if (!mine.has(group)) { mine.add(group); send('groupAdd', { name, group }) }
+      draw()
+      input.focus()
+    }
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); add() } })
+    draw()
+    showDialog(h('div', { class: 'dialog label-dialog group-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': tid },
+      xBtn(closeEdit),
+      h('div', null, h('h3', { id: tid, text: 'Groups: ' + acc().label }),
+        h('p', { text: 'Groups are for finding accounts with the filter. An account can be in several. Switching ignores them.' })),
+      list,
+      h('div', { class: 'label-new' }, input, h('button', { class: 'btn soft sm', onclick: add }, 'Add')),
+      h('div', { class: 'actions' }, h('button', { class: 'btn primary', onclick: closeEdit }, 'Done'))),
+    { refresh: () => { const got = new Set(groupsOf(acc())); for (const g of got) mine.add(g); for (const g of [...mine]) if (!got.has(g)) mine.delete(g); draw() } })
+    input.focus()
+  }
+
   function pinsSection() {
     const s = state
     const accounts = s.accounts || []
-    const rows = (s.pins || []).map((p) => {
-      const a = accounts.find((x) => x.name === p.name) || { name: p.name, label: p.label, icon: null }
-      return h('div', { class: 'pin-row', 'data-sk': 'pin:' + p.folder },
+    const accOf = (name, label) => accounts.find((x) => x.name === name) || { name, label, icon: null }
+    const folderRow = (p) => {
+      const a = accOf(p.account || p.name, p.label)
+      return h('div', { class: 'pin-row' + (p.running === true ? ' running' : ''), 'data-sk': 'pin:' + p.folder },
         avatar(a, 'avatar'),
         h('div', { class: 'grow' },
           h('span', { class: 'path', title: p.folder, text: p.folder }),
-          h('span', { class: 'who', text: p.label + (p.here ? ' · this window' : '') + (p.ready === false ? ' · needs a pinning login' : '') })),
+          h('span', { class: 'who' }, icon('folder', 'sm'), h('span', { text: 'folder' + (p.here ? ' · this window' : '') + (p.running === true ? ' · running now' : '') + (p.ready === false ? ' · its login isn’t ready' : '') })),
+          labelLine('folder', p.folder, folderName(p.folder))),
         h('button', { class: 'btn soft-danger sm', 'aria-label': 'Unpin ' + p.folder, 'data-fk': 'unpin:' + p.folder,
           onclick: () => send('unpin', { folder: p.folder }) }, 'Unpin'))
-    })
-    for (const c of s.chatPins || []) {
-      const a = accounts.find((x) => x.name === c.name) || { name: c.name, label: c.label, icon: null }
+    }
+    const chatRow = (c) => {
+      const a = accOf(c.account || c.name, c.label)
       const title = c.title || 'Untitled chat'
-      rows.push(h('div', { class: 'pin-row chat' + (c.waiting ? ' waiting' : ''), 'data-sk': 'chat:' + c.id },
+      const run = c.running === true ? 'running now' : c.running === false ? 'not open' : null
+      return h('div', { class: 'pin-row chat' + (c.waiting ? ' waiting' : '') + (c.running === true ? ' running' : ''), 'data-sk': 'chat:' + c.id },
         avatar(a, 'avatar'),
         h('div', { class: 'grow' },
           h('span', { class: 'path ltr', title, text: title }),
           c.waiting ? null
-            : h('span', { class: 'who' }, icon('chat', 'sm'), h('span', { text: c.label + ' · chat' + (c.ready === false ? ' · needs a pinning login' : '') }))),
+            : h('span', { class: 'who' }, icon(c.terminal ? 'terminal' : 'chat', 'sm'),
+              h('span', { text: [c.terminal ? 'terminal chat' : 'chat', run, c.ready === false ? 'its login isn’t ready' : null].filter(Boolean).join(' · ') })),
+          labelLine('chat', c.id, title)),
         h('button', { class: 'btn soft-danger sm', 'aria-label': 'Unpin the chat ' + title, 'data-fk': 'unpin:' + c.id,
           onclick: () => send('unpinChat', { id: c.id }) }, 'Unpin'),
-        c.waiting ? waitStrip(c, 'reopen:' + c.id) : null))
+        c.waiting ? waitStrip(c, 'reopen:' + c.id) : null)
     }
+    const order = accounts.map((a) => a.name)
+    const names = [...new Set([...(s.pins || []).map((p) => p.account || p.name), ...(s.chatPins || []).map((c) => c.account || c.name)])]
+      .sort((x, y) => ((order.indexOf(x) + 1) || 1e9) - ((order.indexOf(y) + 1) || 1e9))
+    const rows = []
+    for (const n of names) {
+      const fs = (s.pins || []).filter((p) => (p.account || p.name) === n)
+      const cs = (s.chatPins || []).filter((c) => (c.account || c.name) === n)
+      const a = accOf(n, (fs[0] || cs[0] || {}).label || n)
+      const runs = [...fs, ...cs].filter((x) => x.running === true).length
+      rows.push(h('div', { class: 'pin-group-head', 'data-sk': 'pin-acc:' + n },
+        h('span', { class: 'pg-name', text: a.label || n }),
+        h('span', { class: 'pg-n', text: String(fs.length + cs.length) + (runs ? ' · ' + runs + ' running now' : '') })),
+      ...fs.map(folderRow), ...cs.map(chatRow))
+    }
+    const total = (s.pins || []).length + (s.chatPins || []).length
     return h('section', { class: 'pins' },
       h('div', { class: 'section-head' },
-        h('h2', { text: 'Pinned' }),
+        h('h2', null, 'Pinned', total ? h('span', { class: 'h-count', text: String(total) }) : null),
         h('button', { class: 'btn ghost sm', onclick: () => send('pin') }, icon('pin', 'sm'), 'Pin a folder…')),
       rows.length
         ? h('div', { class: 'pin-list grid' }, rows)
@@ -2054,7 +2562,7 @@
     return !!ft && typeof ft === 'object' && typeof ft.version === 'string' && ft.version !== '' && Array.isArray(ft.points) && ft.points.some(remotePoint)
   }
   function remoteFresh(r) {
-    return r.platform === 'windows' && r.engine === 'ready' && !r.problem && !remoteAgreed(r) &&
+    return (r.platform === 'windows' || r.platform === 'mac') && r.engine === 'ready' && !r.problem && !remoteAgreed(r) &&
       (r.stage === 'new' || (r.stage === 'disabled' && !(r.disabled && r.disabled.kept)))
   }
   function remoteFace(r, now) {
@@ -2410,7 +2918,8 @@
       del.addEventListener('change', () => { local.del = del.checked; grow(() => { note.hidden = !del.checked }) })
       const yes = btn('Disable Awaydesk', 'primary', () => { send('remoteDisable', { deleteRecord: del.checked }); local = null; draw() })
       return { main: yes, parts: [alertMark(), head('Disable Awaydesk?',
-        'Every device is removed, Remote access is turned off and Awaydesk stops and no longer starts with Windows. This PC keeps its certificate, so turning it on again later is quick.'),
+        'Every device is removed, Remote access is turned off and Awaydesk stops and no longer starts ' +
+        (remoteOf().platform === 'mac' ? 'when you log in to this Mac' : 'with Windows') + '. This PC keeps its certificate, so turning it on again later is quick.'),
       h('label', { class: 'check pf-tick pf-del', for: tid + '-del' }, del, h('span', { text: 'Also delete this PC’s record on our servers' })), note,
       h('div', { class: 'actions' }, btn('Cancel', 'ghost', back), yes)] }
     }
@@ -2714,36 +3223,26 @@
       const ok = pinningOk(a)
       const left = a.pinning ? loginLeft(a.pinning.expiresAt) : null
       const movable = ((state && state.accounts) || []).some((x) => x.name !== name && pinningOk(x))
-      const sig = JSON.stringify([a.label, a.email, a.color, a.icon, a.name, a.pinning || null, 'pinning' in a, left, chats, folders, movable])
+      const sig = JSON.stringify([a.label, a.email, a.color, a.icon, a.name, a.pinning || null, 'pinning' in a, left, chats, folders, movable, !!a.pinningOnly, !!a.needsLogin])
       if (sig === drawn) return
       drawn = sig
       const had = box.contains(document.activeElement) ? keyOf(document.activeElement) : null
       const tid = uid()
       box.setAttribute('aria-labelledby', tid)
       const hasField = 'pinning' in a
-      const loginBox = !hasField ? null : h('div', { class: 'pp-login ' + (!a.pinning ? 'none' : left ? left.level : '') },
-        h('span', { class: 'pp-ico', 'aria-hidden': 'true' }, icon(ok ? 'signin' : 'alert', 'sm')),
-        h('div', { class: 'grow' },
-          h('strong', { text: !a.pinning ? 'No pinning login yet' : ok ? 'Pinning login · ' + left.text + ' left' : 'The pinning login has ended' }),
-          h('div', { class: 'muted', text: !a.pinning
-            ? 'Pinning needs a second login for ' + a.label + ', so pinned chats never sign out your other chats.'
-            : ok ? 'A second login, just for pinned chats and folders. It never signs out your other chats.'
-              : 'Its pinned chats and folders use the active account until you sign in again.' })),
-        !a.pinning
-          ? h('button', { class: 'btn primary sm', 'data-fk': 'pp:add', onclick: () => send('addPinning', { name }) }, 'Add account for pinning')
-          : h('button', { class: 'btn ' + (ok && left.level !== 'warn' ? 'soft' : 'primary') + ' sm', 'data-fk': 'pp:signin',
-            onclick: () => send('addPinning', { name }) }, 'Sign in again'))
+      const loginBox = null
       const moveBtn = (what, label, key) => h('button', { class: 'btn ghost sm', 'data-fk': key, disabled: movable ? null : true,
-        title: movable ? 'Move to another account' : 'No other account has a pinning login yet',
+        title: movable ? 'Move to another account' : 'No other account can take it',
         'aria-label': 'Move ' + label + ' to another account', onclick: () => movePinDialog(what, label, name) }, 'Move')
       const unpinBtn = (fn, label, key) => h('button', { class: 'btn soft-danger sm', 'data-fk': key, 'aria-label': 'Unpin ' + label, onclick: fn }, 'Unpin')
       const rows = [
         ...chats.map((c) => {
           const title = c.title || 'Untitled chat'
           return h('div', { class: 'pp-row' + (c.waiting ? ' waiting' : '') },
-            h('span', { class: 'pp-kind', 'aria-hidden': 'true' }, icon('chat', 'sm')),
+            h('span', { class: 'pp-kind', 'aria-hidden': 'true' }, icon(c.terminal ? 'terminal' : 'chat', 'sm')),
             h('div', { class: 'grow' }, h('span', { class: 't', title, text: title }),
-              c.waiting ? null : h('span', { class: 's', text: 'Chat' + (c.ready === false ? ' · needs a pinning login' : '') })),
+              c.waiting ? null : h('span', { class: 's', text: [c.terminal ? 'Terminal chat' : 'Chat', c.running === true ? 'running now' : c.running === false ? 'not open' : null,
+                c.ready === false ? 'its login isn’t ready' : null].filter(Boolean).join(' · ') })),
             h('div', { class: 'row-btns' },
               c.waiting ? null : moveBtn({ id: c.id }, title, 'pp:move:' + c.id),
               unpinBtn(() => send('unpinChat', { id: c.id }), title, 'pp:unpin:' + c.id)),
@@ -2752,7 +3251,7 @@
         ...folders.map((p) => h('div', { class: 'pp-row' },
           h('span', { class: 'pp-kind', 'aria-hidden': 'true' }, icon('folder', 'sm')),
           h('div', { class: 'grow' }, h('span', { class: 't path', title: p.folder, text: p.folder }),
-            h('span', { class: 's', text: 'Folder' + (p.here ? ' · this window' : '') + (p.ready === false ? ' · needs a pinning login' : '') })),
+            h('span', { class: 's', text: 'Folder' + (p.here ? ' · this window' : '') + (p.ready === false ? ' · its login isn’t ready' : '') })),
           h('div', { class: 'row-btns' }, moveBtn({ folder: p.folder }, folderName(p.folder), 'pp:move:' + p.folder),
             unpinBtn(() => send('unpin', { folder: p.folder }), p.folder, 'pp:unpin:' + p.folder)))),
       ]
@@ -2779,9 +3278,16 @@
   }
 
   function movePinDialog(what, label, from) {
-    const options = ((state && state.accounts) || []).filter((x) => x.name !== from && pinningOk(x))
-    const items = options.map((x) => ({ label: x.label, description: 'Pinning login: ' + loginLeft(x.pinning.expiresAt).text + ' left', account: x.name }))
-    const p = pickBox({ title: 'Move “' + label + '”', placeholder: 'To which account? Only accounts with a pinning login can take it.' }, items,
+    const ready = state && Array.isArray(state.pinReady) ? state.pinReady : null
+    const options = ((state && state.accounts) || []).filter((x) => x.name !== from && pinningOk(x) && (!ready || ready.includes(x.name)))
+    if (!options.length) {
+      const box = confirmBox({ title: 'Move “' + label + '”', message: 'No other account can take it right now. An account can take it once its login works and its pass is ready.',
+        buttons: ['OK'], cancel: false }, () => closePop(pop))
+      const pop = showDialog(box)
+      return
+    }
+    const items = options.map((x) => ({ label: x.label, description: x.email || '', account: x.name }))
+    const p = pickBox({ title: 'Move “' + label + '”', placeholder: 'To which account?' }, items,
       (it) => { closePop(pop); send('movePin', Object.assign({ to: it.account }, what)) }, () => closePop(pop))
     const pop = showDialog(p.box)
     p.focus()
@@ -2819,9 +3325,9 @@
       alt: [{ sel: ANY_CARD, text: 'Each card has a Remote Control switch and an Artifacts switch (publishing to claude.ai), so you can turn either off for one account only. They can be hidden in Settings.' },
         { sel: NO_CARD, text: 'Each card has a Remote Control switch and an Artifacts switch (publishing to claude.ai), so you can turn either off for one account only.' }] },
     { id: 'pinbtn', only: 'update', title: 'Each account’s pins',
-      sel: '.grid .pin-btn', text: 'The blue pin opens what’s pinned to the account and its pinning login. The number counts its pinned chats and folders.',
-      alt: [{ sel: '.results .lrow [data-menu^="actions:"]', text: 'In the list, open an account’s three dots and choose Pins to see what’s pinned to it and its pinning login.' },
-        { sel: NO_CARD, text: 'Each card gets a blue pin. It opens what’s pinned to that account and its pinning login, and counts its pinned chats and folders.' }] },
+      sel: '.grid .pin-btn', text: 'The blue pin opens what’s pinned to the account. The number counts its pinned chats and folders.',
+      alt: [{ sel: '.results .lrow [data-menu^="actions:"]', text: 'In the list, open an account’s three dots and choose Pins to see what’s pinned to it.' },
+        { sel: NO_CARD, text: 'Each card gets a blue pin. It opens what’s pinned to that account, and counts its pinned chats and folders.' }] },
     { id: 'pins', title: 'Pin chats and folders',
       sel: '.tools .t-pins', text: 'Give one chat, or every window of a folder, an account of its own, while the rest follow your switches.',
       alt: [{ sel: '.pins .section-head .btn', text: 'Give every window of a folder an account of its own, while the rest follow your switches. Once you have an account, you can pin a single chat too.' }] },
@@ -2868,7 +3374,7 @@
       accounts,
       pins: [{ folder, name: 'ex-side', label: 'Side project', here: false, ready: true }],
       chatPins: [{ id: 'ex-chat', name: 'ex-desk', label: 'Team desk', title: 'Draft the launch notes', ready: true, waiting: false }],
-      thisChat: null, autoContinue: { mode: 'switch', pick: 'room', order: [], early: null, waiting: [] },
+      thisChat: null, autoContinue: { mode: 'switch', pick: 'room', order: [], early: null, pinned: 'move', waiting: [] },
       prefs: {}, welcome: null, checklist: null, remote: (real && real.remote) || null, example: true,
     }
   }
@@ -2876,14 +3382,13 @@
 
   function enterExamples() {
     const own = (state && state.accounts) || []
-    ex = { state, receivedAt, lastJson, lastShape, acEditing, busy: new Set(busy), find: Object.assign({}, find), collapsed: new Set(collapsed),
+    ex = { state, receivedAt, lastJson, lastShape, busy: new Set(busy), find: Object.assign({}, find), collapsed: new Set(collapsed),
       scrollY: window.scrollY, held: null, heldAt: 0,
       mark: 'Example accounts, shown for this tour. ' + (own.length ? 'Your account is back when it ends.' : 'They go when it ends.'),
       lead: 'These are example accounts, only for this tour. ' + (own.length ? 'Your own account is back when it ends. ' : 'They go when it ends. ') }
     busy.clear()
     Object.assign(find, { q: '', sort: 'order', filter: 'all', searchOpen: false })
     collapsed.clear()
-    acEditing = false
     state = exampleWorld(state, Date.now())
     receivedAt = Date.now()
     lastJson = ''
@@ -2916,7 +3421,6 @@
     Object.assign(find, e.find)
     collapsed.clear()
     e.collapsed.forEach((k) => collapsed.add(k))
-    acEditing = e.acEditing
     lastLive = null
     cvEnd()
     swapping = true
@@ -3256,8 +3760,8 @@
       return stopped + to + ' had the most room' + (used ? ': ' + used : '') + '.'
     }
     if (e.by === 'early') {
-      const w = e.limit === 'weekly'
-      return who(e, 'from') + ' had used ' + (typeof e.fromUsed === 'number' ? Math.round(e.fromUsed) + '%' : 'most') + ' of its ' + (w ? 'weekly limit' : '5-hour limit') +
+      const w = e.limit === 'weekly' || e.limit === 'model'
+      return who(e, 'from') + ' had used ' + (typeof e.fromUsed === 'number' ? Math.round(e.fromUsed) + '%' : 'most') + ' of its ' + (w ? LIMIT_WORDS[e.limit] : '5-hour limit') +
         (!w && e.threshold ? ', the share you set (' + e.threshold + '%)' : '') + '. ' + to + ' had room to spare' + (used ? ': ' + used : '') + '.'
     }
     return ''
@@ -3336,6 +3840,21 @@
         if (o) { r.sub = o[0]; r.needs = o[1]; if (o[1]) r.tone = 'warn' }
         break
       }
+      case 'pinmove':
+        r.group = 'chat'; r.ic = 'swap'; r.tag = e.asked ? 'you' : 'auto'
+        r.flow = { from: e.from ? { name: txt(e.from), label: from } : null, to: { name: txt(e.to), label: to } }
+        if (e.early) {
+          r.title = (e.asked ? 'You chose to move ' : 'Moved ') + qt(e.chat) + ' early from ' + from + ' to ' + to + '.'
+          r.why = from + ' reached ' + (typeof e.fromUsed === 'number' ? Math.round(e.fromUsed) + '% of' : 'its share of') + ' its ' + lim(e) +
+            (typeof e.threshold === 'number' ? ' (your share is ' + e.threshold + '%)' : '') + ', so it moved before anything stopped. It stays pinned to ' + to + '.'
+          if (e.live) r.why += ' It carried on without restarting.'
+          break
+        }
+        r.title = (e.asked ? 'You chose to move ' : 'Moved ') + qt(e.chat) + ' from ' + from + ' to ' + to + '.'
+        r.why = 'It stopped at ' + poss(from) + ' ' + lim(e) + (e.resetAt ? ' (resets ' + clockText(e.resetAt) + ')' : '') +
+          '. It is pinned, so it moved to ' + poss(to) + ' pinning login, which had room, and stays pinned there.'
+        if (e.live) r.why += ' It carried on without restarting.'
+        break
       case 'phone':
         r.group = 'phone'; r.ic = 'phone'
         r.title = (e.count > 1 ? plural(e.count, 'message', 'messages') + ' from another device went to ' : 'A message from another device went to ') + qt(e.chat) + '.'
@@ -3360,6 +3879,16 @@
       case 'roomagain':
         r.ic = 'sparkle'; r.tag = 'auto'
         r.title = who(e, 'accountLabel') + ' has room again, and Switcher told you so.'
+        break
+      case 'seatmixup':
+        r.ic = 'login'; r.tone = 'warn'
+        r.title = txt(e.line) || 'After a chat moved, a pinning folder didn’t hold its own login.'
+        r.why = 'Switcher changed nothing. Don’t sign in or out on these two accounts; send the Switcher’s Output lines.'
+        break
+      case 'onelogin':
+        r.ic = 'login'; r.tag = 'auto'
+        r.title = txt(e.line) || who(e, 'accountLabel') + ' has one login now.'
+        r.why = 'Pinned chats run on the account’s one login now. A sealed copy of the second login is kept: Restore archived pinning logins in the settings menu puts it back.'
         break
       default:
         r.title = 'Something happened.'
@@ -3698,14 +4227,20 @@
     })
     app.querySelectorAll('svg.vstroke').forEach(drawStroke)
     app.querySelectorAll('.fresh[data-at]').forEach((el) => paintFresh(el, Number(el.dataset.at)))
+    app.querySelectorAll('.card[data-acc] > .meters').forEach((el) => {
+      const a = accountByName(el.parentElement.dataset.acc)
+      if (a) el.classList.toggle('faded', readOf(a).faded)
+    })
     fitWhens()
   }
   setInterval(tick, 30000)
 
   function shapeOf(s) {
     const strip = (l) => (l ? { model: l.model || null } : null)
+    const read = (r) => (r && typeof r === 'object' ? { failKind: r.failKind || null, failSince: r.failSince || null } : null)
     return JSON.stringify(Object.assign({}, s, { now: 0, updating: false, accounts: (s.accounts || []).map((a) =>
-      Object.assign({}, a, { session: strip(a.session), weekly: strip(a.weekly), scoped: strip(a.scoped), fetchedAtMs: 0, extra: null })) }))
+      Object.assign({}, a, { session: strip(a.session), weekly: strip(a.weekly), scoped: strip(a.scoped), fetchedAtMs: 0, extra: null, read: read(a.read),
+        scopedAll: (a.scopedAll || []).map(strip) })) }))
   }
 
   document.addEventListener('pointerdown', (e) => {
@@ -3750,6 +4285,7 @@
     const msg = e.data
     if (msg && msg.type === 'note') { showNote(msg); return }
     if (msg && msg.type === 'noteDone') { dropNote(msg.id); return }
+    if (msg && msg.type === 'cardNote') { if (!ex) gotCardNote(msg); return }
     if (msg && msg.type === 'ask') { if (ex) endTour(); showAsk(msg.id, msg.spec); return }
     if (msg && msg.type === 'log') { gotLog(msg); return }
     if (msg && msg.type === 'away') { if (ex && msg.open === true) endTour(); gotAway(msg.away, msg.open === true); return }

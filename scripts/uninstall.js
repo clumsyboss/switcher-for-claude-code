@@ -159,6 +159,54 @@ function ownUserDirs(o, root, ext) {
   return all.filter((d, i) => all.findIndex((x) => editors.same(x, d)) === i && !others.some((e) => editors.same(up(e.user), d)))
 }
 
+function customRoots(o) {
+  const p = pathFor(o.platform)
+  const out = []
+  let files = []
+  try { files = settingsFiles(o) } catch { return out }
+  for (const file of files) {
+    let text
+    try { text = fs.readFileSync(file, 'utf8') } catch { continue }
+    if (!text.includes('claudeswitcher.root')) continue
+    const toks = tokens(text)
+    if (!toks) continue
+    let depth = 0
+    for (let i = 0; i < toks.length; i++) {
+      const k = toks[i]
+      if (k.t === '{' || k.t === '[') depth++
+      else if (k.t === '}' || k.t === ']') depth--
+      else if (depth === 1 && k.t === 'str' && str(text, k) === 'claudeswitcher.root' && toks[i + 1] && toks[i + 1].t === ':' &&
+        toks[i + 2] && toks[i + 2].t === 'str') {
+        const v = String(str(text, toks[i + 2]) || '').trim()
+        if (!v) continue
+        let r = v === '~' || /^~[\\/]/.test(v) ? p.join(o.home, v.slice(1)) : p.isAbsolute(v) ? v : p.resolve(o.home, v)
+        if (sharedPlace(p, r, o.home, o.platform) && !fs.existsSync(p.join(r, 'registry.json'))) r = p.join(r, '.claude-switcher')
+        if (!out.includes(r)) out.push(r)
+      }
+    }
+  }
+  return out
+}
+
+function sharedPlace(p, dir, home, platform) {
+  const fold = platform === 'win32' || platform === 'darwin'
+  const r = fold ? p.resolve(dir).toLowerCase() : p.resolve(dir)
+  const h = fold ? p.resolve(home).toLowerCase() : p.resolve(home)
+  if (p.parse(r).root === r) return true
+  const rel = p.relative(r, h)
+  return !rel || (!rel.startsWith('..') && !p.isAbsolute(rel))
+}
+
+function ownRoot(roots, ext) {
+  const editors = lib('editors.js')
+  if (editors) {
+    for (const r of roots) {
+      try { if (editors.read(r).some((e) => editors.same(e.ext, ext))) return r } catch {  }
+    }
+  }
+  return roots.find((r) => { try { return fs.statSync(r).isDirectory() } catch { return false } }) || null
+}
+
 function cleanShared(root, home, ext) {
   const file = path.join(home, '.claude', 'settings.json')
   try {
@@ -185,10 +233,13 @@ function run(opts) {
     const o = opts || {}
     const platform = o.platform || process.platform
     const home = o.home || os.homedir()
-    const root = o.root || pathFor(platform).join(home, '.claude-switcher')
+    const p = pathFor(platform)
     const ext = o.ext || path.join(__dirname, '..')
-    const binDir = pathFor(platform).join(root, 'bin')
     const oo = Object.assign({}, o, { platform, home })
+    const defRoot = p.join(home, '.claude-switcher')
+    const custom = o.root ? [] : customRoots(oo)
+    const root = o.root || ownRoot(custom, ext) || defRoot
+    const binDirs = [root, defRoot, ...custom].map((r) => p.join(r, 'bin')).filter((d, i, all) => all.indexOf(d) === i)
     let files = o.files
     if (!files) { try { files = settingsFiles(oo, ownUserDirs(oo, root, ext)) } catch { files = settingsFiles(oo) } }
     for (const file of files) {
@@ -196,7 +247,8 @@ function run(opts) {
         let text
         try { text = fs.readFileSync(file, 'utf8') } catch { continue }
         if (!text.includes(KEY)) { results.push({ file, changed: false }); continue }
-        const next = removeWrapperSetting(text, binDir, platform)
+        let next = null
+        for (const binDir of binDirs) next = removeWrapperSetting(next === null ? text : next, binDir, platform) || next
         if (next === null) { results.push({ file, changed: false }); continue }
         writeInPlace(file, next)
         results.push({ file, changed: true })
@@ -214,7 +266,7 @@ function run(opts) {
   return results
 }
 
-module.exports = { KEY, PRODUCTS, userDirs, settingsFiles, pointsInto, tokens, removeWrapperSetting, run }
+module.exports = { KEY, PRODUCTS, userDirs, settingsFiles, pointsInto, tokens, removeWrapperSetting, customRoots, run }
 
 if (require.main === module) {
   try {

@@ -23,9 +23,11 @@ function check(label, cond, extra) {
   else { fail++; console.log('  FAIL  ' + label + (extra ? '  <- ' + extra : '')) }
 }
 
+const endOf = (token) => 2e12 + (token.charCodeAt(6) || 0) * 86400000
+
 function signIn(email, token) {
   fs.mkdirSync(P.claudeDir, { recursive: true })
-  credstore.write(null, { claudeAiOauth: { accessToken: token, refreshToken: token + '-r', expiresAt: 123 } }, OPTS)
+  credstore.write(null, { claudeAiOauth: { accessToken: token, refreshToken: token + '-r', expiresAt: 123, refreshTokenExpiresAt: endOf(token) } }, OPTS)
   fs.writeFileSync(P.claudeJson, JSON.stringify({
     oauthAccount: { emailAddress: email, organizationName: 'Org', accountUuid: 'uuid-' + email },
     projects: { 'c:/work/repo': { history: ['chat-1'] } },
@@ -58,7 +60,7 @@ async function main() {
     liveToken() === 'TOKEN-B' && profiles.activeProfile(ROOT, OPTS) === 'acctB')
 
   console.log('\n-- a switch --')
-  credstore.write(null, { claudeAiOauth: { accessToken: 'TOKEN-B2', refreshToken: 'TOKEN-B2-r', expiresAt: 456 } }, OPTS)
+  credstore.write(null, { claudeAiOauth: { accessToken: 'TOKEN-B2', refreshToken: 'TOKEN-B2-r', expiresAt: 456, refreshTokenExpiresAt: endOf('TOKEN-B') + 3 } }, OPTS)
   store.setRemote(ROOT, 'acctA', 'off')
   const heard = []
   res = await switchLib.switchAccount(ROOT, 'acctA', Object.assign({ log: (t) => heard.push(t) }, OPTS))

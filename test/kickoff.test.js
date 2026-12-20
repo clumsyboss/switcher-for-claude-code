@@ -122,10 +122,33 @@ async function main() {
       claudeLib.errorLine('Warning: no stdin data received in 3s') === null)
   }
 
+  {
+    console.log('\n-- a run whose output stays open after it is killed --')
+    const keeper = path.join(ROOT, 'keeper.js')
+    const pidFile = path.join(ROOT, 'keeper.pid')
+    fs.writeFileSync(keeper, "const cp = require('child_process');" +
+      "const k = cp.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: ['ignore', 'inherit', 'inherit'] });" +
+      "require('fs').writeFileSync(" + JSON.stringify(pidFile) + ", String(k.pid));" +
+      "process.on('SIGTERM', () => {}); setTimeout(() => {}, 6000)")
+    const t0 = Date.now()
+    const ran = await kickoff.runCli(ROOT, { ...process.env }, { bin: process.execPath, args: [keeper], timeoutMs: 400, graceMs: 300 })
+    const took = Date.now() - t0
+    check('it ends a grace after it was killed, though its output is still open', ran.ok === false && /too long/.test(ran.reason) && took < 2500,
+      JSON.stringify({ ran, took }))
+    try { process.kill(Number(fs.readFileSync(pidFile, 'utf8'))) } catch {  }
+  }
+
   console.log('\n-- after a reload or crash --')
   fs.mkdirSync(path.join(kickoff.kickoffRoot(ROOT), 'work-left'), { recursive: true })
   fs.writeFileSync(path.join(kickoff.kickoffRoot(ROOT), 'work-left', '.credentials.json'), '{}')
+  const longAgo = new Date(Date.now() - 10 * 60e3)
+  fs.utimesSync(path.join(kickoff.kickoffRoot(ROOT), 'work-left'), longAgo, longAgo)
   check('leftover folders are wiped at the next start', kickoff.cleanup(ROOT) === 1 && leftovers() === 0)
+  const settingUp = path.join(kickoff.kickoffRoot(ROOT), 'work-' + process.pid + '-Ab12Cd')
+  fs.mkdirSync(settingUp, { recursive: true })
+  check('a folder made moments ago with no owner file yet is left alone (a run being set up)', kickoff.cleanup(ROOT) === 0 && fs.existsSync(settingUp))
+  fs.utimesSync(settingUp, longAgo, longAgo)
+  check('and cleaned up once it is old', kickoff.cleanup(ROOT) === 1 && !fs.existsSync(settingUp))
 
   console.log('\n-- another window starting up while a run is in progress (audit #7) --')
   saveAccount('busy', 'RT-BUSY', 6 * 3600e3)
@@ -152,6 +175,7 @@ async function main() {
   const legacyDir = path.join(kickoff.kickoffRoot(ROOT), 'busy-Ab12Cd')
   fs.mkdirSync(legacyDir, { recursive: true })
   credstore.write(legacyDir, { claudeAiOauth: { accessToken: 'AT-B4', refreshToken: 'RT-BUSY-4', expiresAt: Date.now() + 10 * 3600e3 } })
+  fs.utimesSync(legacyDir, longAgo, longAgo)
   check('a folder from the previous version is recovered by its name too', kickoff.cleanup(ROOT) === 1 && savedRt('busy') === 'RT-BUSY-4')
 
   console.log('\n-- if the account becomes the live one before it runs (M1) --')

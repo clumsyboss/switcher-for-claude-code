@@ -233,7 +233,7 @@ async function main() {
   check('the next update shows it', n2 && n2.version === '1.5.2')
   const dir6 = tmp()
   const n1 = up.whatsNewFor(dir6, '1.5.1', { firstInstall: false, changelog: CL })
-  check('an update from a version that kept no record shows it', n1 && n1.items.length === 3, JSON.stringify(n1))
+  check('an update from a version that kept no record shows it, up to four lines', n1 && n1.items.length === 4 && n1.items[3] === 'Fourth', JSON.stringify(n1))
   check('until closed, in every window', !!up.whatsNewFor(dir6, '1.5.1', { firstInstall: false, changelog: CL }))
   up.seenWhatsNew(dir6, '1.5.1')
   check('closed: gone for good for that version', up.whatsNewFor(dir6, '1.5.1', { firstInstall: false, changelog: CL }) === null)

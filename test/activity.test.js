@@ -151,6 +151,27 @@ async function main() {
     const got = act.list(R2, { limit: 5000 }).entries
     check('more than 2,000 entries: the oldest drop off', got.length === act.MAX_ENTRIES && got[0].accountLabel === 'newest' && !got.some((e) => e.accountLabel === 'n1'))
     check('the cap and the days are the constants the owner chose', act.MAX_ENTRIES === 2000 && act.KEEP_MS === 30 * D)
+    const R3 = fresh()
+    act.record(R3, { kind: 'keepalive', accountLabel: 'C', ok: true })
+    const stamp = fs.statSync(act.filePath(R3)).mtimeMs + ':' + fs.readFileSync(act.filePath(R3), 'utf8')
+    const oldId = act.record(R3, { kind: 'keepalive', accountLabel: 'Old', ok: true, at: Date.now() - 31 * D }, { key: 'old-one' })
+    const oldPhone = act.recordPhone(R3, { chatId: 'chat-1', chat: 'A chat', at: Date.now() - 31 * D, key: 'r1', words: 'hello' })
+    check('an event older than 30 days is not written (no id, the file untouched)', oldId === null && oldPhone === null &&
+      fs.statSync(act.filePath(R3)).mtimeMs + ':' + fs.readFileSync(act.filePath(R3), 'utf8') === stamp)
+    const R4 = fresh()
+    fs.writeFileSync(act.filePath(R4), JSON.stringify({ v: 1, seq: 1, seenAt: T, keys: {}, entries: [{ id: '7', at: T, kind: 'keepalive', accountLabel: 'x', ok: true }] }))
+    const nid = act.record(R4, { kind: 'lastday', accountLabel: 'y', at: T + MIN })
+    check('a counter set back below the ids in use never gives an id twice', nid === '8', String(nid))
+  }
+
+  console.log('\n-- paths after = : [ { and file:// are taken out too (1.7.1, Mac and Linux) --')
+  {
+    const leaks = ['open file:///Users/jane/notes.md now', 'cwd=/Users/jane/proj', 'path:/home/jane/x', 'see [/Users/jane/a]', 'read {/Users/jane/x}',
+      'at /Library/Application', 'dir=~/jane-secrets']
+    const left = leaks.filter((s) => /jane|Library/.test(act.clean(s, 120)))
+    check('a Unix path after = : [ { or file:// is taken out', left.length === 0, left.map((s) => JSON.stringify(act.clean(s, 120))).join(' | '))
+    const keep = ['Fix https://example.com/home/page now', 'Read docs.example.org/usr/guide', 'Move a/home/b to c']
+    check('the path part of a web link, and a word with a slash in it, stay', keep.every((s) => act.clean(s, 120) === s), keep.map((s) => act.clean(s, 120)).join(' | '))
   }
 
   console.log('\n-- paging, unseen, clear --')

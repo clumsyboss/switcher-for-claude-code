@@ -68,6 +68,8 @@ check('the two share one extension id, so installing one replaces the other',
   mainPkg.name === expPkg.name && mainPkg.name === base.name)
 check('display names differ', mainPkg.displayName !== expPkg.displayName)
 check('the release is not labelled experimental', !/experimental/i.test(mainPkg.displayName))
+check('the release keeps the setting that lets chats move between accounts without Claude Code asking (the page saves it)',
+  !!mainPkg.contributes.configuration.properties['claudeswitcher.approveAccountMoves'])
 check('release keeps the settings it uses',
   Object.keys(mainPkg.contributes.configuration.properties).sort().join(',') ===
     edition.MAIN_SETTINGS.slice().sort().join(','))

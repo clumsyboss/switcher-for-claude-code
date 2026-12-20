@@ -42,7 +42,7 @@ function writeConfig(email, org, extra) {
   }, null, 2))
 }
 
-function main() {
+async function main() {
   fs.mkdirSync(HOME, { recursive: true })
   fs.mkdirSync(ROOT, { recursive: true })
   console.log('fake home:', HOME)
@@ -369,18 +369,18 @@ function main() {
       const twoRt = profiles.readPayload(R2, 'two').credentials.claudeAiOauth.refreshToken
       if (liveRt() === twoRt) profiles.apply(R2, 'nouid', O2)
       const marker = path.join(TMP, 'holding')
-      const holder = require('child_process').spawn(process.execPath, ['-e',
-        'const fs = require("fs"); const fd = fs.openSync(' + JSON.stringify(P2.claudeJson) + ', "r");' +
-        'fs.writeFileSync(' + JSON.stringify(marker) + ', ""); setTimeout(() => fs.closeSync(fd), 15000)'])
+      const holder = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '$f = [IO.File]::Open(' + "'" + P2.claudeJson.replace(/'/g, "''") + "'" + ', [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read); ' +
+        '[IO.File]::WriteAllText(' + "'" + marker.replace(/'/g, "''") + "'" + ', \'\'); Start-Sleep -Seconds 15; $f.Close()'], { stdio: 'ignore', windowsHide: true })
       const fsx = require('../lib/fsx.js')
-      for (let i = 0; i < 200 && !fs.existsSync(marker); i++) fsx.sleepSync(25)
+      for (let i = 0; i < 600 && !fs.existsSync(marker); i++) fsx.sleepSync(25)
       const before = liveRt()
       const cfgBefore = fs.readFileSync(P2.claudeJson, 'utf8')
       let failed = null
       try { profiles.apply(R2, 'two', O2) } catch (e) { failed = e.code || e.message }
       holder.kill()
       check('if ~/.claude.json can\'t be written, the previous login is put back',
-        failed === 'EPERM' && before !== twoRt && liveRt() === before && fs.readFileSync(P2.claudeJson, 'utf8') === cfgBefore, String(failed))
+        failed === 'EHELD' && before !== twoRt && liveRt() === before && fs.readFileSync(P2.claudeJson, 'utf8') === cfgBefore, String(failed))
     }
   }
 
@@ -405,9 +405,250 @@ function main() {
     check('and the next start changes nothing', profiles.fillLoginExpiry(R3).length === 0)
   }
 
+  console.log('\n-- an account saved straight after a sign-in gets its organization\'s name from the others in it --')
+  {
+    const secrets = require('../lib/secrets.js')
+    const R5 = path.join(TMP, 'root5')
+    fs.mkdirSync(profiles.profilesDir(R5), { recursive: true })
+    const save = (name, orgUuid, org) => {
+      fs.writeFileSync(path.join(profiles.profilesDir(R5), name + '.enc'), secrets.protect(Buffer.from(JSON.stringify({
+        credentials: { claudeAiOauth: { accessToken: 'AT-' + name, refreshToken: 'RT-' + name } },
+        identity: { oauthAccount: { emailAddress: name + '@example.com', accountUuid: 'uuid-' + name, organizationUuid: orgUuid } },
+        capturedAt: new Date().toISOString() }))))
+      profiles.writeMeta(R5, name, { email: name + '@example.com', org, accountUuid: 'uuid-' + name, orgUuid })
+    }
+    save('teamA', 'org-team', 'Team Co')
+    save('teamB', 'org-team', 'Team Co')
+    save('fresh', 'org-team', null)
+    save('alone', 'org-alone', null)
+    save('split1', 'org-split', 'Old Name')
+    save('split2', 'org-split', 'New Name')
+    save('split3', 'org-split', null)
+    const filled = profiles.fillOrgNames(R5)
+    check('the account with only the organization\'s id gets the name the others in it give',
+      profiles.readMeta(R5, 'fresh').org === 'Team Co' && JSON.stringify(filled) === '["fresh"]', JSON.stringify(filled))
+    check('one alone in its organization is left as it was', profiles.readMeta(R5, 'alone').org === null)
+    check('one whose organization the others name two ways is left as it was', profiles.readMeta(R5, 'split3').org === null)
+    check('the others keep their own names', profiles.readMeta(R5, 'split1').org === 'Old Name' && profiles.readMeta(R5, 'teamA').org === 'Team Co')
+    check('and the next start changes nothing', profiles.fillOrgNames(R5).length === 0)
+
+    const dir = path.join(TMP, 'signin5')
+    fs.mkdirSync(dir, { recursive: true })
+    const SO = { home: path.join(TMP, 'home5') }
+    credstore.write(dir, { claudeAiOauth: { accessToken: 'AT-new', refreshToken: 'RT-new', expiresAt: 1, subscriptionType: 'team' } }, SO)
+    fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({
+      oauthAccount: { emailAddress: 'new@example.com', accountUuid: 'uuid-new', organizationUuid: 'org-team' }, userID: 'uid-new' }))
+    const res = profiles.importFromDir(R5, 'newcomer', dir, SO)
+    check('a sign-in saved before Claude Code wrote the organization\'s name is saved with it',
+      res.org === 'Team Co' && profiles.readMeta(R5, 'newcomer').org === 'Team Co', JSON.stringify(res))
+    fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({
+      oauthAccount: { emailAddress: 'solo@example.com', accountUuid: 'uuid-solo', organizationUuid: 'org-nobody' }, userID: 'uid-solo' }))
+    credstore.write(dir, { claudeAiOauth: { accessToken: 'AT-solo', refreshToken: 'RT-solo', expiresAt: 1 } }, SO)
+    check('control: one in an organization no saved account is in has no name to take',
+      profiles.importFromDir(R5, 'solo', dir, SO).org === null)
+  }
+
+  console.log('\n-- the active account comes from the live login, not from a line a pinned chat wrote --')
+  {
+    const H4 = path.join(TMP, 'home4')
+    const R4 = path.join(TMP, 'switcher4')
+    const O4 = { home: H4 }
+    const P4 = profiles.paths(O4)
+    fs.mkdirSync(P4.claudeDir, { recursive: true })
+    const END_X = Date.now() + 20 * 86400e3
+    const END_Y = Date.now() + 25 * 86400e3
+    const live = (rt, end) => credstore.write(null, { claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3600e3, refreshTokenExpiresAt: end } }, O4)
+    const idOf = (who) => ({ accountUuid: 'uuid-' + who, emailAddress: who + '@example.com', organizationName: 'Org ' + who, organizationUuid: 'org-' + who })
+    const line = (who, extra) => {
+      let cfg = {}
+      try { cfg = JSON.parse(fs.readFileSync(P4.claudeJson, 'utf8')) } catch { cfg = { projects: { 'c:/w': { history: ['h'] } }, numStartups: 7, userID: 'uid-kept' } }
+      cfg.oauthAccount = Object.assign(idOf(who), extra || {})
+      fs.writeFileSync(P4.claudeJson, JSON.stringify(cfg, null, 2))
+    }
+    const lineWho = () => JSON.parse(fs.readFileSync(P4.claudeJson, 'utf8')).oauthAccount.accountUuid
+    const settled = () => { const f = credstore.filePath(null, O4); const t = (Date.now() - 60e3) / 1000; if (fs.existsSync(f)) fs.utimesSync(f, t, t) }
+    live('RT-Y', END_Y); line('y'); profiles.capture(R4, 'y', O4)
+    live('RT-X', END_X); line('x'); profiles.capture(R4, 'x', O4)
+    check('both saved; x is live', profiles.activeProfile(R4, O4) === 'x')
+
+    line('y', { profileFetchedAt: Date.now() })
+    check('the line names y now', profiles.activeByLine(R4, O4) === 'y')
+    check('the active account is still x, the live login\'s owner', profiles.activeProfile(R4, O4) === 'x', String(profiles.activeProfile(R4, O4)))
+    settled()
+    const before = JSON.parse(fs.readFileSync(P4.claudeJson, 'utf8'))
+    const r = profiles.putBackIdentity(R4, O4)
+    const after = JSON.parse(fs.readFileSync(P4.claudeJson, 'utf8'))
+    check('the line is put back to x', r && r.name === 'x' && r.from.accountUuid === 'uuid-y' && lineWho() === 'uuid-x', JSON.stringify(r))
+    check('only the identity keys changed: everything else is as it was',
+      JSON.stringify(Object.assign({}, after, { oauthAccount: null })) === JSON.stringify(Object.assign({}, before, { oauthAccount: null })))
+    check('and nothing to do the second time', profiles.putBackIdentity(R4, O4) === null)
+
+    live('RT-X2', END_X + 40); settled()
+    line('y')
+    check('a renewal of the live login keeps the same active account', profiles.activeProfile(R4, O4) === 'x', String(profiles.activeProfile(R4, O4)))
+    check('and the line is put back after it too', (profiles.putBackIdentity(R4, O4) || {}).name === 'x' && lineWho() === 'uuid-x')
+
+    line('y')
+    live('RT-X2', END_X + 40)
+    check('a login written a moment ago: the line is left for now', profiles.putBackIdentity(R4, O4) === null && lineWho() === 'uuid-y')
+    settled(); profiles.putBackIdentity(R4, O4)
+
+    live('RT-NEW', Date.now() + 30 * 86400e3); settled()
+    line('z')
+    check('a sign-in to an unknown account: no active account, as before', profiles.activeProfile(R4, O4) === null)
+    check('and its line is never put back', profiles.putBackIdentity(R4, O4) === null && lineWho() === 'uuid-z')
+    line('y')
+    check('a new login whose line names a saved account: that account, as before (a /login not kept yet)', profiles.activeProfile(R4, O4) === 'y')
+    check('and that line is never put back either', profiles.putBackIdentity(R4, O4) === null && lineWho() === 'uuid-y')
+
+    live('RT-X3', END_X + 50); settled()
+    profiles.writeMeta(R4, 'y', Object.assign(profiles.readMeta(R4, 'y'), { loginExpiresAt: END_X + 90 }))
+    line('y')
+    check('ends near two accounts: the one the line names, when it is one of them', profiles.activeProfile(R4, O4) === 'y')
+    line('x')
+    check('or the other', profiles.activeProfile(R4, O4) === 'x')
+    profiles.writeMeta(R4, 'y', Object.assign(profiles.readMeta(R4, 'y'), { loginExpiresAt: END_Y }))
+
+    const realRead = credstore.read
+    credstore.read = (dir, o) => { if (dir === null) throw new Error('locked'); return realRead(dir, o) }
+    line('y')
+    let unreadable
+    try { unreadable = profiles.activeProfile(R4, O4) } finally { credstore.read = realRead }
+    check('the live login unreadable: the line decides, as before', unreadable === 'y')
+  }
+
+  console.log('-- the account list, kept by the profiles folder\'s stamp --')
+  {
+    const R5 = path.join(TMP, 'kept-list')
+    const dir = profiles.profilesDir(R5)
+    fs.mkdirSync(dir, { recursive: true })
+    const side = (n, extra) => fs.writeFileSync(path.join(dir, n + '.meta.json'), JSON.stringify({ email: n + '@example.com', accountUuid: 'u-' + n, ...(extra || {}) }))
+    for (const n of ['a1', 'a2', 'a3']) { fs.writeFileSync(path.join(dir, n + '.enc'), 'not a real record'); side(n) }
+    const settle = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)
+    const counts = { read: 0, stat: 0 }
+    const oRead = fs.readFileSync, oStat = fs.statSync
+    fs.readFileSync = function () { counts.read++; return oRead.apply(this, arguments) }
+    fs.statSync = function () { counts.stat++; return oStat.apply(this, arguments) }
+    const look = () => { counts.read = 0; counts.stat = 0; const l = profiles.list(R5); return { l, read: counts.read, stat: counts.stat, names: l.map((m) => m.name).join(',') } }
+    try {
+      settle(); look()
+      let r = look()
+      check('nothing changed: the list opens no sidecar and looks at one stamp, the folder\'s', r.l.length === 3 && r.read === 0 && r.stat === 1, JSON.stringify({ read: r.read, stat: r.stat }))
+      const again = look()
+      again.l[0].email = 'changed@example.com'
+      check('each call gives new objects (a caller may change them)', again.l[0] !== r.l[0] && look().l[0].email === 'a1@example.com')
+      profiles.writeMeta(R5, 'a2', { ...profiles.readMeta(R5, 'a2'), needsLogin: true })
+      check('a write through the Switcher shows at once', look().l.find((m) => m.name === 'a2').needsLogin === true)
+      settle(); look()
+      fs.writeFileSync(path.join(dir, 'a3.meta.json.tmp-1'), JSON.stringify({ email: 'a3@example.com', accountUuid: 'u-a3', org: 'Other window' }))
+      fs.renameSync(path.join(dir, 'a3.meta.json.tmp-1'), path.join(dir, 'a3.meta.json'))
+      check('another window\'s write (a file renamed over the sidecar) shows at the next look', look().l.find((m) => m.name === 'a3').org === 'Other window')
+      settle(); look()
+      fs.writeFileSync(path.join(dir, 'a4.enc'), 'not a real record'); side('a4')
+      fs.rmSync(path.join(dir, 'a1.enc')); fs.rmSync(path.join(dir, 'a1.meta.json'))
+      check('an account saved or removed by another window shows at the next look', look().names === 'a2,a3,a4', look().names)
+      settle(); look()
+      side('a3', { org: 'Edited in place' })
+      check('a sidecar edited in place shows in readMeta at once', profiles.readMeta(R5, 'a3').org === 'Edited in place')
+      side('a4', { org: 'Also in place' }); settle()
+      profiles.writeMeta(R5, 'a2', { ...profiles.readMeta(R5, 'a2'), needsLogin: false })
+      check('and in the list once anything in the folder changes', look().l.find((m) => m.name === 'a4').org === 'Also in place')
+      settle(); look()
+      side('a3', { org: 'In place again' }); settle()
+      await new Promise((res) => setImmediate(res))
+      r = look()
+      check('a sidecar edited in place shows in the list at the next turn of the event loop (one stamp per sidecar, one read)',
+        r.l.find((m) => m.name === 'a3').org === 'In place again' && r.read === 1 && r.stat === 4, JSON.stringify({ read: r.read, stat: r.stat }))
+      r = look()
+      check('and the lists after it in that turn look at the folder\'s stamp only', r.read === 0 && r.stat === 1, JSON.stringify({ read: r.read, stat: r.stat }))
+      profiles.remove(R5, 'a4')
+      check('an account removed through the Switcher is gone at once', look().names === 'a2,a3')
+      check('a folder that is gone lists nothing', (fs.rmSync(dir, { recursive: true, force: true }), profiles.list(R5).length === 0))
+    } finally { fs.readFileSync = oRead; fs.statSync = oStat }
+  }
+
+  console.log('-- who ~/.claude.json names, kept without the rest of the file --')
+  {
+    const H6 = path.join(TMP, 'home6')
+    const O6 = { home: H6 }
+    const cj = profiles.paths(O6).claudeJson
+    fs.mkdirSync(H6, { recursive: true })
+    check('no file: null', profiles.identityLine(O6) === null && profiles.currentIdentity(O6) === null)
+    fs.writeFileSync(cj, JSON.stringify({ oauthAccount: { emailAddress: 'k@example.com', accountUuid: 'u-k' }, userID: 'uid-k', primaryApiKey: 'sk-made-up', projects: { x: {} } }))
+    const line = profiles.identityLine(O6)
+    check('only the identity keys come back, never the rest (an API key there stays out)', JSON.stringify(Object.keys(line)) === '["oauthAccount","userID"]' && !JSON.stringify(line).includes('sk-made-up'))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)
+    profiles.identityLine(O6)
+    fs.writeFileSync(cj + '.tmp', JSON.stringify({ oauthAccount: { emailAddress: 'm@example.com', accountUuid: 'u-m' } })); fs.renameSync(cj + '.tmp', cj)
+    check('Claude Code writing another account there shows at the next look', profiles.currentIdentity(O6).email === 'm@example.com')
+    fs.writeFileSync(cj, '{"oauthAccount": {')
+    check('a half-written file: null (as before)', profiles.identityLine(O6) === null && profiles.currentIdentity(O6) === null)
+  }
+
+  console.log('\n-- a record replaced by another writer right after this one wrote it keeps no wrong facts (review finding 3) --')
+  {
+    const secrets = require('../lib/secrets.js')
+    const fsx = require('../lib/fsx.js')
+    const R5 = path.join(TMP, 'race')
+    const dir = path.join(R5, 'profiles')
+    fs.mkdirSync(dir, { recursive: true })
+    const blob = path.join(dir, 'alice.enc')
+    const login = (t) => ({ claudeAiOauth: { accessToken: 'made-up-at-' + t, refreshToken: 'made-up-rt-' + t, expiresAt: Date.now() + 8 * 3600e3 } })
+    const ident = { oauthAccount: { accountUuid: 'u-alice', emailAddress: 'alice@example.invalid' } }
+    const seal = (p) => secrets.protect(Buffer.from(JSON.stringify(p), 'utf8'))
+    fsx.writeFileAtomic(blob, seal({ credentials: login('OLD'), identity: ident }), { mode: 0o600 })
+    fs.writeFileSync(path.join(dir, 'alice.meta.json'), JSON.stringify({ accountUuid: 'u-alice', email: 'alice@example.invalid' }))
+    const realStat = fs.statSync
+    const realRename = fs.renameSync
+    let armed = false
+    let raced = false
+    fs.statSync = function (p, o) {
+      if (armed && o && o.bigint && path.resolve(String(p)) === path.resolve(blob)) {
+        armed = false
+        raced = true
+        fsx.writeFileAtomic(blob, seal({ credentials: login('THEIRS'), identity: ident }), { mode: 0o600 })
+      }
+      return realStat.apply(this, arguments)
+    }
+    fs.renameSync = function (a, b) { const r = realRename.apply(this, arguments); if (!raced && path.resolve(String(b)) === path.resolve(blob)) armed = true; return r }
+    try { profiles.restoreMainLogin(R5, 'alice', login('OURS')) } finally { fs.statSync = realStat; fs.renameSync = realRename }
+    check('the other writer did come in between (the race happened)', raced)
+    const kept = profiles.recordFacts(R5, 'alice')
+    check('no facts are kept under the other file\'s stamp (ours would be wrong)', !kept || kept.rtTag === profiles.tokenTag('made-up-rt-THEIRS'), JSON.stringify(kept && kept.rtTag))
+    check('which saved account holds the live login is answered from the file (theirs: alice)', profiles.loginOwner(R5, login('THEIRS'), 'alice') === 'alice')
+    check('and ours, no longer on disk, is no one\'s', profiles.loginOwner(R5, login('OURS'), 'alice') === null)
+    profiles.restoreMainLogin(R5, 'alice', login('NEXT'))
+    const after = profiles.recordFacts(R5, 'alice')
+    check('a write with no one in between keeps its facts', after && after.rtTag === profiles.tokenTag('made-up-rt-NEXT'), JSON.stringify(after && after.rtTag))
+  }
+
+  console.log('\n-- a profiles folder with whole-second times (FAT, exFAT) is listed afresh every time (review PR2 finding 2) --')
+  {
+    const R7 = path.join(TMP, 'coarse')
+    const dir = profiles.profilesDir(R7)
+    fs.mkdirSync(dir, { recursive: true })
+    for (const n of ['c1', 'c2']) {
+      fs.writeFileSync(path.join(dir, n + '.enc'), 'not a real record')
+      fs.writeFileSync(path.join(dir, n + '.meta.json'), JSON.stringify({ email: n + '@example.com', accountUuid: 'u-' + n }))
+    }
+    const oDir = fs.readdirSync
+    let dirs = 0
+    fs.readdirSync = function () { dirs++; return oDir.apply(this, arguments) }
+    const twice = () => { dirs = 0; profiles.list(R7); profiles.list(R7); return dirs }
+    try {
+      const whole = Math.floor(Date.now() / 1000) - 60
+      fs.utimesSync(dir, whole, whole)
+      check('whole-second folder times: the names are read on every list', twice() === 2, String(dirs))
+      const fine = Date.now() / 1000 - 60.123
+      fs.utimesSync(dir, fine, fine)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150)
+      check('control: fine folder times: the names are kept by the folder\'s stamp', twice() === 1, String(dirs))
+    } finally { fs.readdirSync = oDir }
+  }
+
   console.log('\n===== ' + pass + ' passed, ' + fail + ' failed =====')
   fs.rmSync(TMP, { recursive: true, force: true })
   process.exit(fail ? 1 : 0)
 }
 
-main()
+main().catch((e) => { console.error(e); process.exit(1) })

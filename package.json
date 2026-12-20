@@ -3,7 +3,7 @@
   "displayName": "Switcher for Claude Code (Experimental) [Unofficial]",
   "description": "Switch between multiple Claude Code accounts in one click. See every account's 5-hour and weekly usage limits, auto-continue chats when a limit hits, and pin folders or chats to their own Claude account. Unofficial; not affiliated with Anthropic.",
   "icon": "media/icon.png",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "publisher": "clumsyboss",
   "private": true,
   "license": "MIT",
@@ -16,7 +16,7 @@
   },
   "scripts": {
     "vscode:uninstall": "node ./scripts/uninstall.js",
-    "test": "node test/harness.js && node test/claude.test.js && node test/plans.test.js && node test/welcome.test.js && node test/chatpins.test.js && node test/logins.test.js && node test/signin.test.js && node test/health.test.js && node test/uninstall.test.js && node test/hub-contract.test.js && node test/requests.test.js && node test/profiles.test.js && node test/switch.test.js && node test/preferences.test.js && node test/artifacts.test.js && node test/edition.test.js && node test/secrets.test.js && node test/macos.test.js && node test/live.test.js && node test/tracker.test.js && node test/windows.test.js && node test/page.test.js && node test/move.test.js && node test/kickoff.test.js && node test/context.test.js && node test/fsx.test.js && node test/store.test.js && node test/autocontinue.test.js && node test/cards.test.js && node test/guard.test.js && node test/updates.test.js && node test/remoteaccess.test.js && node test/activity.test.js && node test/remote.test.js",
+    "test": "node test/harness.js && node test/claude.test.js && node test/plans.test.js && node test/welcome.test.js && node test/chatpins.test.js && node test/logins.test.js && node test/seats.test.js && node test/pockets.test.js && node test/pockets-faults.test.js && node test/pockets-faults2.test.js && node test/follow.test.js && node test/signins.test.js && node test/signin.test.js && node test/health.test.js && node test/uninstall.test.js && node test/hub-contract.test.js && node test/requests.test.js && node test/profiles.test.js && node test/switch.test.js && node test/held.test.js && node test/preferences.test.js && node test/artifacts.test.js && node test/edition.test.js && node test/secrets.test.js && node test/dpapi.test.js && node test/perf.test.js && node test/macos.test.js && node test/live.test.js && node test/tracker.test.js && node test/windows.test.js && node test/page.test.js && node test/move.test.js && node test/kickoff.test.js && node test/context.test.js && node test/fsx.test.js && node test/store.test.js && node test/autocontinue.test.js && node test/cards.test.js && node test/guard.test.js && node test/updates.test.js && node test/remoteaccess.test.js && node test/activity.test.js && node test/remote.test.js && node test/onelogin.test.js && node test/terminals.test.js && node test/locks.test.js && node test/approvemoves.test.js && node test/identity.test.js && node test/qol-core.test.js && node test/qol-fixes.test.js && node test/qol-qp.test.js && node test/qol-qp2.test.js && node test/qol-qt.test.js",
     "stage": "node build.js --no-package",
     "package": "node build.js",
     "package:main": "node build.js main",
@@ -66,62 +66,62 @@
     "commands": [
       {
         "command": "claudeswitcher.openAccounts",
-        "title": "Claude Accounts: Open Accounts",
+        "title": "Open Accounts",
         "category": "Claude Accounts",
         "icon": "$(link-external)"
       },
       {
         "command": "claudeswitcher.globalSwitch",
-        "title": "Claude Accounts: Switch Account",
+        "title": "Switch Account",
         "category": "Claude Accounts"
       },
       {
         "command": "claudeswitcher.globalAdd",
-        "title": "Claude Accounts: Add Account…",
+        "title": "Add Account…",
         "category": "Claude Accounts",
         "icon": "$(add)"
       },
       {
         "command": "claudeswitcher.pinFolder",
-        "title": "Claude Accounts: Pin Folder to Account…",
+        "title": "Pin Folder to Account…",
         "category": "Claude Accounts",
         "icon": "$(pin)"
       },
       {
         "command": "claudeswitcher.pinChat",
-        "title": "Claude Accounts: Pin Chat to Account…",
+        "title": "Pin Chat to Account…",
         "category": "Claude Accounts",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "claudeswitcher.refreshAllAccounts",
-        "title": "Claude Accounts: Update Usage",
+        "title": "Update Usage",
         "category": "Claude Accounts",
         "icon": "$(refresh)"
       },
       {
         "command": "claudeswitcher.showStatus",
-        "title": "Claude Accounts: Show Status",
+        "title": "Show Status",
         "category": "Claude Accounts"
       },
       {
         "command": "claudeswitcher.switchTo",
-        "title": "Claude Accounts: Switch To Account",
+        "title": "Switch To Account",
         "category": "Claude Accounts"
       },
       {
         "command": "claudeswitcher.refreshUsage",
-        "title": "Claude Accounts: Refresh This Window's Usage",
+        "title": "Refresh This Window's Usage",
         "category": "Claude Accounts"
       },
       {
         "command": "claudeswitcher.relogin",
-        "title": "Claude Accounts: Sign In Again…",
+        "title": "Sign In Again…",
         "category": "Claude Accounts"
       },
       {
         "command": "claudeswitcher.startSession",
-        "title": "Claude Accounts: Start a 5-Hour Session",
+        "title": "Start a 5-Hour Session",
         "category": "Claude Accounts"
       },
       {
@@ -172,13 +172,19 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "description": "Show every saved account's 5-hour and weekly usage, renewing saved logins in the background so the figures stay live. Turn off to stop all background renewals and usage checks."
+          "description": "Show every saved account's 5-hour and weekly usage, renewing saved logins in the background so the figures stay live. Turn off to stop all background renewals and usage checks; switching early and keep alive stop too, as they need the figures. The switching percentages are set on the Accounts page, under Auto-continue."
         },
         "claudeswitcher.confirmOrganizationSwitch": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
           "description": "Ask before a switch you make moves to an account in another organization. Chats that continue there lose Claude's earlier thinking, so their next replies may be slower and use more tokens. Automatic switches never ask."
+        },
+        "claudeswitcher.approveAccountMoves": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Let chats move between my accounts without Claude Code asking. Claude Code (2.1.339 and later) stops a chat that continues on another account and asks first (\"Nothing was sent\" in the VS Code panel, \"This session belongs to another account\" in a terminal). On by default: the Switcher approves every pair of your saved accounts in ~/.claude.json (a copy of the file is kept first), and takes away only the pairs it added when this is turned off or an account is removed."
         },
         "claudeswitcher.cards.tint": {
           "type": "boolean",
@@ -226,7 +232,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Where the switcher keeps its saved accounts. Defaults to ~/.claude-switcher"
+          "description": "Where the switcher keeps its saved accounts. Defaults to ~/.claude-switcher. Existing accounts are not moved, so a new folder starts empty. Change it while no chat is running."
         }
       }
     },

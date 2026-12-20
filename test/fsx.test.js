@@ -71,6 +71,104 @@ console.log('stale temp files')
   check('one a running process is writing is left alone', fs.existsSync(f('cfg.json.tmp-' + process.pid + '-abcdef12')))
 }
 
+console.log('stale temp files in the logins\', passes\' and pockets\' folders (E5)')
+{
+  const R = f('root-e5')
+  const live = path.join(R, 'pinning', 'work', '.credentials.json.tmp-' + process.pid + '-00000001')
+  const oldLive = path.join(R, 'pinning', 'pockets', '1234', '.credentials.json.tmp-' + process.pid + '-00000002')
+  const pass = path.join(R, 'pinning', '.passes', 'work.json.tmp-' + process.pid + '-00000003')
+  const tooDeep = path.join(R, 'a', 'b', 'c', 'd', 'x.json.tmp-' + process.pid + '-00000004')
+  for (const p of [live, oldLive, pass, tooDeep]) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'login') }
+  const t = new Date(Date.now() - 11 * 60 * 1000)
+  for (const p of [oldLive, pass, tooDeep]) fs.utimesSync(p, t, t)
+  const n = fsx.removeStaleTempsDeep(R, 3)
+  check('a temp over 10 minutes old is removed whatever its pid says, three levels down', n === 2 && !fs.existsSync(oldLive) && !fs.existsSync(pass), String(n))
+  check('a fresh one of a running writer is left, and nothing deeper than three levels is looked at', fs.existsSync(live) && fs.existsSync(tooDeep))
+}
+
+console.log('readKept: small files kept while unchanged')
+{
+  const opens = {}
+  const origRead = fs.readFileSync
+  fs.readFileSync = function (p) { opens[p] = (opens[p] || 0) + 1; return origRead.apply(this, arguments) }
+  const opened = (p, fn) => { const n0 = opens[p] || 0; const v = fn(); return { v, n: (opens[p] || 0) - n0 } }
+  const settle = () => fsx.sleepSync(150)
+  try {
+    const a = f('kept-a.json')
+    fs.writeFileSync(a, '{"n":1}')
+    let r = opened(a, () => fsx.readKept(a))
+    check('a file just written is read (and read again on the next look: its time may not have ticked yet)',
+      r.v === '{"n":1}' && r.n === 1 && opened(a, () => fsx.readKept(a)).n === 1)
+    settle()
+    fsx.readKept(a)
+    r = opened(a, () => fsx.readKept(a))
+    check('once settled, an unchanged file is not opened again', r.v === '{"n":1}' && r.n === 0, JSON.stringify(r))
+    fs.writeFileSync(a, '{"n":2}')
+    r = opened(a, () => fsx.readKept(a))
+    check('a write in place of the same size shows at the next look', r.v === '{"n":2}' && r.n === 1, JSON.stringify(r))
+    settle(); fsx.readKept(a)
+    fs.writeFileSync(a + '.other', '{"n":3}'); fs.renameSync(a + '.other', a)
+    check('a file renamed over it (another window\'s write) shows at the next look', fsx.readKept(a) === '{"n":3}')
+    settle(); fsx.readKept(a)
+    fsx.writeFileAtomic(a, '{"n":4}')
+    r = opened(a, () => fsx.readKept(a))
+    check('the Switcher\'s own write drops the kept copy at once', r.v === '{"n":4}' && r.n === 1)
+    settle(); fsx.readKept(a)
+    fs.rmSync(a)
+    check('a file removed reads as missing (null; readJsonKept: the fallback)', fsx.readKept(a) === null && fsx.readJsonKept(a, 'none') === 'none')
+    fs.writeFileSync(a, '{"n":5}')
+    check('and a file made again under that name is read', fsx.readKept(a) === '{"n":5}')
+
+    const c = f('kept-claude.json')
+    fs.writeFileSync(c, JSON.stringify({ oauthAccount: { emailAddress: 'a@example.com' }, primaryApiKey: 'sk-made-up' }))
+    settle()
+    const pick = (t) => JSON.stringify(JSON.parse(t).oauthAccount)
+    const v1 = fsx.readKept(c, 'who', pick)
+    r = opened(c, () => fsx.readKept(c, 'who', pick))
+    check('pick: what it makes is kept (the file not opened again), and only that', v1 === '{"emailAddress":"a@example.com"}' && r.v === v1 && r.n === 0 && !String(r.v).includes('sk-made-up'))
+    check('one file kept as two kinds: each its own', fsx.readKept(c).includes('sk-made-up') && fsx.readKept(c, 'who', pick) === v1)
+    fsx.writeFileAtomic(c, JSON.stringify({ oauthAccount: { emailAddress: 'b@example.com' } }))
+    check('a write drops every kind kept for the file', fsx.readKept(c, 'who', pick) === '{"emailAddress":"b@example.com"}' && !fsx.readKept(c).includes('sk-'))
+    fs.writeFileSync(c, '{"oauthAccount": {')
+    check('a file pick can\'t read (half-written) reads as null, and is read again next time', fsx.readKept(c, 'who', pick) === null)
+    fs.writeFileSync(c, JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' } }))
+    check('then the whole file is read', fsx.readKept(c, 'who', pick) === '{"emailAddress":"c@example.com"}')
+
+    const w = f('kept-whole.json')
+    fs.writeFileSync(w, '{"n":1}')
+    const whole = new Date(Math.floor(Date.now() / 1000) * 1000 - 1000)
+    fs.utimesSync(w, whole, whole)
+    settle(); fsx.readKept(w)
+    check('a file with whole-second times is not kept until 3 s have passed', opened(w, () => fsx.readKept(w)).n === 1)
+
+    const ck = f('kept-clock.json')
+    fs.writeFileSync(ck, '{"n":1}')
+    const realNow = Date.now
+    let clockN
+    try {
+      Date.now = () => realNow() + 60e3
+      fsx.readKept(ck)
+      clockN = opened(ck, () => fsx.readKept(ck)).n
+    } finally { Date.now = realNow }
+    check('a faked clock (as if a minute had passed) does not make a file just written kept', clockN === 1, String(clockN))
+
+    const t = f('kept-trust.json')
+    fs.writeFileSync(t, '{"n":1}')
+    check('trust with nothing kept reads the file', fsx.readKept(t, 'text', null, { trust: true }) === '{"n":1}')
+    settle(); fsx.readKept(t)
+    const statsBefore = opens[t] || 0
+    check('trust with a kept copy uses it', fsx.readKept(t, 'text', null, { trust: true }) === '{"n":1}' && (opens[t] || 0) === statsBefore)
+    const dir = f('kept-dir')
+    fs.mkdirSync(dir)
+    const s1 = fsx.keptStamp(dir)
+    settle()
+    fs.writeFileSync(path.join(dir, 'x.tmp'), '1'); fs.renameSync(path.join(dir, 'x.tmp'), path.join(dir, 'x'))
+    const s2 = fsx.keptStamp(dir)
+    check('a folder\'s stamp changes when a file is renamed into it', s1 && s2 && s1.stamp !== s2.stamp, JSON.stringify([s1, s2]))
+    check('keptStamp of something missing is null', fsx.keptStamp(f('no-such')) === null)
+  } finally { fs.readFileSync = origRead }
+}
+
 fs.rmSync(TMP, { recursive: true, force: true })
 console.log('\n' + passed + ' passed, ' + failed + ' failed')
 assert.strictEqual(failed, 0, 'fsx tests failed')

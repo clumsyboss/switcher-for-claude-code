@@ -10,6 +10,30 @@ its limit, and pin a folder or a single chat to its own account.
 
 ## What's new
 
+**1.7.0**
+
+- **Pinned chats carry on at their limit.** A pinned chat that stops moves to
+  another of your accounts with room and continues there, with settings of its
+  own for when, what and which account. See
+  [Auto-continue after limits](#auto-continue-after-limits).
+- **No restart to change account.** A running pinned chat moves in place: at
+  its limit, early, by hand, or from another device.
+- **One login per account.** Pinning needs no second sign-in: each pinned chat
+  runs on a pass of its account's own login. Second logins are sealed in an
+  archive and can be put back. See [Logins](#logins-one-per-account).
+- **Move labels** decide which accounts a pinned chat may move to. See
+  [Move labels](#move-labels).
+- **Open in a terminal:** Claude Code in a terminal as any account. See
+  [Open in a terminal](#open-in-a-terminal).
+- **Chats move between your accounts without Claude Code asking:** a new
+  setting, on unless you turn it off. See [When Claude Code asks about another account](#when-claude-code-asks-about-another-account).
+- **Usage every 5 minutes** for every account, and every 2 minutes for the
+  active account and for accounts a pinned chat runs on.
+- Fixes: Add account works again with no icon picked, safer switching, private
+  data folder from the first start, folder pins through links and mapped
+  drives, usage kept per account and organization, large logins on macOS, and
+  more. See the [Changelog](CHANGELOG.md).
+
 **1.6.0**
 
 - **Remote access: use your chats from your phone, tablet or laptop.** A new
@@ -225,14 +249,14 @@ Palette (`Ctrl+Shift+P`).
    - Nothing to paste in most cases: the page notices the sign-in and adds the
      account. If your browser shows a code instead, copy it and use **Paste
      code** on the page. There is no terminal.
-   - Then it offers **Add a second login?** for pinning chats and folders. Say
-     **No thank you** to skip it; see [Logins](#logins-main-and-pinning).
+   - One sign-in per account is all it takes, also for pinning chats and
+     folders; see [Logins](#logins-one-per-account).
 3. **Switch.** Click **Switch** on an account's card, or click the account name
    in the status bar and pick one.
 
 On a fresh install the page also shows a short **Getting started** list that
-ticks itself off as you go: save the account you're using, add another account,
-and (optional) add a pinning login.
+ticks itself off as you go: save the account you're using, and add another
+account.
 
 ## The Accounts page
 
@@ -245,9 +269,11 @@ panel and see which chats and folders. Behind the bottom of each card, a faint
 grid of squares fills up with the context of that account's most recent chat
 (see [Chat context](#chat-context)).
 
-A thin line runs round each card to show how long its **main login** has left:
+A thin line runs round each card to show how long its login has left:
 grey until half its days are gone, then amber, then red as it runs out. Hover the card for the
-exact days (see [Logins](#logins-main-and-pinning)).
+exact days (see [Logins](#logins-one-per-account)). A **tag** button, left of
+**▶**, holds the account's move labels; it turns blue with a count when the
+account has some (see [Move labels](#move-labels)).
 
 | I want to… | On the page |
 |---|---|
@@ -267,10 +293,12 @@ exact days (see [Logins](#logins-main-and-pinning)).
 | Turn Remote Control off for one account | The **Remote Control** switch on its card |
 | Stop one account from publishing Artifacts | The **Artifacts** switch on its card |
 | Sign in again after a login expires | **Sign in again** on the card (or **⋯ → Sign in again**) |
-| Give an account a pinning login | **⋯ → Add account for pinning** |
+| Open Claude Code in a terminal as an account | **⋯ → Open in a terminal** |
 | See or change what an account has pinned | The blue **pin** button on its card |
+| Choose which pinned chats an account takes | The **tag** button on its card (move labels) |
+| Put back a second login taken out of use | **⚙ → Restore archived pinning logins…** |
 | Test that everything works | **⚙ → Check everything** |
-| Remove an account from the switcher | **⋯ → Forget account** (its pinning login goes too, and its chats and folders are unpinned; your Claude account itself is untouched) |
+| Remove an account from the switcher | **⋯ → Forget account** (its pass and any second login go too, and its chats and folders are unpinned; your Claude account itself is untouched) |
 | Pin a chat | **Pin chat** |
 | Pin a folder to an account | **Pin a folder…** under Folder pins |
 | Unpin a chat or folder | **Unpin** next to it (a chat asks first, then reopens) |
@@ -357,9 +385,10 @@ cache. Clicking updates every account's figures, this one straight from Anthropi
 
 ### Days left
 
-The days sit after the usage figures: `16d` is the main login, and `pin 23d`
-(a small pin icon stands in for the word) is the pinning login, shown only when
-the account has one. On a login's last day it
+The days sit after the usage figures: `16d` is the account's login, and
+`pin 23d` (a small pin icon stands in for the word) is a second login, shown
+only when the account still has one (see [Logins](#logins-one-per-account)).
+On a login's last day it
 counts hours (`5h`). Each turns **amber** under 5 days and **red** once it has
 ended, and the hover says *Main login: 16 days left. Pinning login: 23 days
 left.* Turn it off with **⚙ → Days left on the logins**.
@@ -402,16 +431,20 @@ Accounts are listed in the order of the names you see, so renaming one moves it.
 **How the figures stay live.** A saved account's access expires 8 hours after it
 was last renewed (the login itself lasts about 30 days). To keep reading usage for accounts you are not using, the
 extension renews each saved login in the background once it has less than an
-hour left, the same way Claude Code renews its own. Usage is read at most every
-15 minutes per account, and not at all while Anthropic is rate-limiting it.
+hour left, the same way Claude Code renews its own.
 
-The active account is read **every 2 minutes**, so an early switch (see
+Usage is read **every 5 minutes** for every saved account, one account at a
+time, spread over the 5 minutes rather than all at once. The active account,
+and any account a pinned chat runs on now, is read **every 2 minutes**, so an
+early switch or an early move (see
 [Auto-continue after limits](#auto-continue-after-limits)) sees it in time. Every
-VS Code window shares that one reading, so it stays one request every 2 minutes
+VS Code window shares these readings, so it stays the same number of requests
 however many windows are open. A reading Claude Code just made itself is used
-instead of asking again, and all windows pause together if Anthropic asks them
-to. These usage checks never slow or count against your chats: they go to a
-different part of Anthropic's service.
+instead of asking again. When Anthropic answers "too many requests", all
+windows pause together until it says they may ask again, and **Update usage**
+waits too. A reading that fails waits for its next turn. These usage checks
+never slow or count against your chats: they go to a different part of
+Anthropic's service.
 
 **What it will never do:**
 
@@ -448,21 +481,24 @@ reads it again when it has changed, so chats that are already open move to the
 new account with their next message. A reply that is already being written
 finishes on the account it started on.
 
-## Logins: main and pinning
+## Logins: one per account
 
-Three words are used throughout:
+A few words are used throughout:
 
 - **Active account:** the account new chats use and the status bar shows. A
   switch changes it.
-- **Main login:** the sign-in the switcher saves for each account and switches
-  to. Every account has one.
-- **Pinning login:** a second, separate sign-in of the *same* account,
-  used only by chats and folders pinned to it. It's optional. It exists
-  because two places can't share one login: each time a login is used it is
-  replaced, so two chats on the same one would sign each other out.
+- **Login:** the sign-in the switcher saves for each account and switches to.
+  Since 1.7.0 every account has just this one.
+- **Pass:** an account's login without its refresh token, the part that renews
+  it. A pass lasts some hours and can't renew itself, so a copy of it never
+  signs anything out. The switcher keeps a fresh pass ready for every account
+  whose login works, and gives a new account its pass as soon as it is added.
+- **Pocket:** a small folder of a pinned chat's own that holds a pass. The chat
+  runs on whatever pass is in its pocket, which is how it can change account
+  while it runs (see [Pins](#pins-a-folder-or-a-chat-on-its-own-account)).
 
 A login lasts about **30 days**, then you sign in again. The card's thin line
-and the status bar's days show how long each has left (see
+and the status bar's days show how long it has left (see
 [Days left](#days-left)).
 
 ### Signing in
@@ -470,57 +506,58 @@ and the status bar's days show how long each has left (see
 Signing in happens on the Accounts page, with no terminal.
 
 1. **Add account → Sign in to your Claude account.** Pick a name, colour and
-   icon (the name is optional; it can come from the email).
+   icon (all optional; the name can come from the email).
 2. **Finish signing in on the browser.** The page waits while your browser
    opens. It shows the sign-in link with a copy button, a spinner, and a
    **Paste code** box for when the browser shows a code instead of handing the
    sign-in back. **Cancel** stops it. Use a private window if your browser is
    already signed in to another Claude account.
 3. **Your account has been successfully added** shows the email, organization,
-   plan and days left, then asks **Add a second login?** for pinning. **No
-   thank you** skips it; **Add account for pinning** carries on with a second
-   sign-in. Tick **Don't ask again** to stop the question (turn it back on in
-   **⚙ → Pinning**).
+   plan and days left. The account can take pinned chats straight away, and
+   chats can move to and from it without Claude Code asking (see
+   [When Claude Code asks about another account](#when-claude-code-asks-about-another-account)).
 
 If the account is **already saved**, signing in renews it instead of adding a
-copy: the page says how many days it now has. **Sign in again** renews the main
-login. When the account already uses pinning, its previous main login (if it
-has time left and outlasts the pinning login) becomes the pinning login, so
-nothing is wasted. A login with under 3 days left is kept, with a warning.
+copy: the page says how many days it now has. **Sign in again** renews the
+login. A login with under 3 days left is kept, with a warning.
 
-**Add account for pinning** (**⋯** menu, or the pin panel) signs the account in
-once more:
-
-- **Same account:** **Account added for pinning!** A box, ticked when it
-  outlasts the main login, says **Use this login to keep main login active?**
-  Ticked, the new login becomes the main one and the old main login serves
-  pinning until it ends.
-- **A different account:** it's added as a card of its own, so you can name it,
-  and the first account still needs its pinning login.
-
-### Renewing and the last-day swap
-
-Logins are never moved, only swapped. Taking a login out of one place and
-putting it in another would sign the first one out, so the switcher
-**exchanges** main and pinning instead: both change places in one step, and
-chats already open pick up their new login on their next message, the same way
-a switch works.
-
-The **last-day swap** is quiet. When the main login is on its last day, the
-pinning login outlasts it, and nothing on either is in the middle of a reply,
-they swap. Idle open chats don't stop it. If the main login ends first (a chat
-was replying), the pinning login takes over as main as soon as no chat on that
-account is replying. The account then **needs a new pinning login**: until you
-add one, its pinned chats and folders start on the active account.
+The short name a new account's files are kept under never ends in a dot and is
+never a Windows device name (such as `con`, `nul` or `com1`), since other
+Windows programs can't open such a folder: "Acme Inc." becomes `acme-inc`.
+Accounts saved earlier keep their names.
 
 **Reminders** come when a login has **3 days** left and again on its **last
-day**: **Sign in again**, or **Not now**, which asks again a day later. When a
-valid pinning login is about to take over from main, the main login's reminders
-wait.
+day**: **Sign in again**, or **Not now**, which asks again a day later.
 
-If a **pinning login ends**, its pinned chats and folders start on the active
-account instead, and the page says so (a notice and a banner, with **Sign in
-again**). Signing in again puts them back.
+### Second logins from earlier versions
+
+Before 1.7.0 a pinned chat needed a **pinning login**: a second sign-in of the
+same account, because two places can't share one login (each renewal replaces
+it, so two chats on the same one would sign each other out). Passes make that
+unnecessary.
+
+- **A second login is taken out of use** once no chat runs on it. It is first
+  sealed in an archive on this PC (`~/.claude-switcher/archive/`, encrypted with
+  a password kept in your system's credential store) and read back, then
+  removed. The Activity log notes each one.
+- **An account whose only working login was its pinning login** gets that login
+  back as its main login, so you can switch to it again.
+- **⚙ → Restore archived pinning logins…** puts an archived second login back,
+  for an account that has none now. Pinned chats still start on a pass first;
+  the second login is only used when no pass is ready.
+
+**Use this login for pinning** appears only when the switcher can't make a pass
+for an account (with **Add account for pinning** next to it). It moves the
+account's only login to pinning, so the account can't be the active one until
+you sign it in again: its card says **Pinning only** and has a **Sign in**
+button. If it was the active account, the switcher first switches to another
+one (asking first when that one is in another organization). At the next round
+the switcher gives the login back as the account's main login.
+
+For an account that still has a second login, the old rules hold: when the main
+login is on its last day and the second login outlasts it, and nothing on
+either is in the middle of a reply, the two **swap** places quietly, so nothing
+is wasted.
 
 ### `/login` inside Claude Code
 
@@ -529,14 +566,13 @@ Typing `/login` in Claude Code works and is picked up:
 - In an ordinary chat it **renews a saved account** by itself (an expired one
   too), and that account becomes the active one. If the account isn't saved
   yet, the page offers to save it.
-- Inside a **pinned chat** it renews that account's **pinning login**. Sign in
-  as a different account there and that login is **held**: it stops being the
-  pinning login at once, so new pinned chats start on the active account. The
-  page asks whether to move it (to its own account, or to the saved account it
-  belongs to) or **Discard it**. The chats on that login reopen first, each when
-  its reply finishes; then the login is moved or discarded. If VS Code reloads
-  before you answer, it asks again. Adding a new pinning login meanwhile waits
-  for those chats the same way.
+- Inside a **pinned chat** it changes nothing about the pin: the chat keeps
+  running on the account it is pinned to, and you are told so once. To run it
+  on another account, move its pin. A sign-in there is never saved as the
+  active account, and never named as another account's login.
+- A pinned chat still on a second login keeps the older behaviour: signing in
+  as a different account there **holds** that login, and the page asks whether
+  to move it to its own account or **Discard it**.
 
 ## Pins: a folder or a chat on its own account
 
@@ -545,10 +581,8 @@ in every window, while everything else keeps following the switcher. Pin a
 single chat and only that chat does. The chat list is the same everywhere, so a
 chat started under one account can be continued under another.
 
-Pinned chats and folders run on the account's **pinning login**, so an account
-needs one first. **⋯ → Add account for pinning** adds it, and **Pin chat**,
-**Pin a folder…** and the blue **pin** button on a card offer it when it's
-missing. Pinned chats keep your usual settings, `CLAUDE.md`, skills, plugins,
+Any account whose login works can take pinned chats and folders: no second
+sign-in. Pinned chats keep your usual settings, `CLAUDE.md`, skills, plugins,
 MCP servers and history, since they run from `~/.claude` like any other chat.
 
 **Pin chat** and **Pin folder** on the page (or **Claude Accounts: Pin Folder to
@@ -556,11 +590,20 @@ Account…**) ask what to pin and which account. A chat pin wins over its folder
 pin. Pins take effect at once, with no reload: new chats use the account
 straight away.
 
-A chat that's already open moves when it's reopened. If it's in the middle of a
-reply, the page says **Moves to (account) when this reply finishes**, and
-**Reopen now** moves it straight away after a warning that work in progress
-will be interrupted. The pin panel (the blue **pin** button on a card) lists
-what's pinned, and lets you move or unpin it.
+**Pinning a chat that is already open** reopens it, so it starts in a pocket of
+its own. If it's in the middle of a reply, the page says **Moves to (account)
+when this reply finishes**, and **Reopen now** moves it straight away after a
+warning that work in progress will be interrupted.
+
+**Moving a pinned chat needs no restart.** Once a chat runs in its pocket, it
+changes account in place: at its limit, early (see
+[Auto-continue after limits](#auto-continue-after-limits)), when you move it on
+the page, or from another device. Its next request goes out on the new account,
+even in the middle of a reply. Only when a live move can't be made just then (a
+login being renewed, say) is it tried again, and in the end the chat is
+reopened as before. The pin panel (the blue **pin** button on a card) lists
+what's pinned, with **Move** and **Unpin**; **Move** offers only the accounts
+that can take it now, and says so when none can.
 
 **Unpin** on a chat asks first, the same way: an open chat keeps the login it
 started on until it starts again, so **Unpin and reopen** reopens it on the
@@ -574,37 +617,95 @@ share that name, or the chat runs in another window, nothing is closed, and a
 notice tells you to reopen it by hand (close it, then open it again from Claude
 Code's past conversations).
 
-How it works:
+On Windows, a pinned folder keeps its pin also when you open it through a link,
+a junction, `subst` or a mapped drive. On macOS a folder pin matches whatever
+the case of the folder's name.
+
+### Move labels
+
+Labels decide which accounts a pinned chat may move to, for example `client`
+on the accounts paid for by a client and on that client's folders.
+
+- **On an account:** the **tag** button on its card. It turns blue and shows how
+  many labels the account has; its tooltip names them.
+- **On a pinned chat or folder:** the label line under it in the pinned list.
+- **The rule:** a pinned chat with labels moves only to accounts that share at
+  least one of them (case doesn't matter). A chat with no labels moves only to
+  accounts with no labels, so an account with labels takes only the chats that
+  share one.
+- A chat's own labels come first; without any, it takes its folder's. A chat
+  opened with [Open in a terminal](#open-in-a-terminal) takes the labels of
+  the account it was opened on.
+- After you change labels, chats now running on an account their labels don't
+  allow are listed, with **Move now** (each moves at once, live where it can)
+  or **Move at the limit** (each follows its labels at its next move).
+- Labels hold up to 24 characters, up to 12 per account, chat or folder.
+  Moving a chat by hand ignores them.
+
+### Open in a terminal
+
+**⋯ → Open in a terminal** on any account opens Claude Code in an editor
+terminal named **Claude · (account)**, as that account, whichever account is
+active:
+
+- For an account other than the active one, the terminal's chat gets a pocket
+  of its own and is pinned to that account, marked as a terminal chat in the
+  pinned list. It moves like any pinned chat (at its limit, early or by hand),
+  and it takes the account's move labels.
+- For the active account, it is plain Claude Code on the active login. If the
+  active account also has a pinning login of its own, the terminal starts on
+  that login instead, so it stays on that account after you switch.
+- When the terminal closes, its pocket goes (on macOS with its Keychain item),
+  and so does its pin if the chat was never used.
+- If an account has no pass ready yet, it says so and offers to switch to it
+  once.
+
+### How pins work
 
 ```
-~/.claude-switcher/pinning/<name>/        the account's pinning login (only the login)
-~/.claude-switcher/pinning/<name>.json    when it ends, no secrets
-~/.claude-switcher/pins.tsv               which chats and folders are pinned, for the wrapper
-~/.claude-switcher/bin/claude-wrapper     starts each chat Claude Code opens
+~/.claude-switcher/pinning/.passes/<name>.json   the account's current pass (no refresh token)
+~/.claude-switcher/pinning/.pockets/<id>/        one pinned chat's pocket: the pass it runs on
+~/.claude-switcher/pinning/.pockets/<id>.json    which account that pocket is on now, no secrets
+~/.claude-switcher/chat-pins.tsv                 which chats are pinned
+~/.claude-switcher/pins.tsv                      chats, folders and passes, as the wrapper reads them
+~/.claude-switcher/bin/claude-wrapper            starts each chat Claude Code opens
 ```
 
 - While anything is pinned, the switcher turns on Claude Code's **Claude Process
   Wrapper** setting and points it at its wrapper. As Claude Code starts a chat,
-  the wrapper looks up the chat's id and folder. If either is pinned, it points
-  the chat at the account's pinning folder (`CLAUDE_SECURESTORAGE_CONFIG_DIR`),
-  which moves only where Claude Code keeps its login. Otherwise it starts the
-  chat exactly as Claude Code asked. With nothing pinned, the setting is turned
-  off again.
-- A pinned chat uses its pinning login only while it has more than an hour
-  left; after that it runs on the active account until you sign in again.
+  the wrapper looks up the chat's id and folder. If either is pinned and the
+  account has a pass that lasts at least another 15 minutes, it makes the chat
+  a pocket, puts the pass in it and points the chat at it
+  (`CLAUDE_SECURESTORAGE_CONFIG_DIR`), which moves only where Claude Code keeps
+  its login. Otherwise it starts the chat on the account's second login, if it
+  still has one that lasts another hour, or exactly as Claude Code asked (the
+  active account). With nothing pinned, the setting is turned off again.
+- **Moving a chat** is writing another account's pass into its pocket. Claude
+  Code reads its login again before each request when it has changed.
+- **Passes are kept fresh** by one window at a time, every minute: an account's
+  pass is renewed from its saved login before it runs short, and written into
+  every pocket on that account. A sign-in typed inside a pinned chat is replaced
+  by the account's own pass again.
+- A pocket goes when its chat ends. A pocket only ever holds a pass, never a
+  refresh token.
 - A wrapper you set yourself is never replaced: pins then say they can't work.
+- An update replaces the wrapper even while chats run on the old one (on
+  Windows the old one is moved aside and removed once nothing runs it).
 - The window's own environment is never changed.
 - **Uninstalling** the extension removes the switcher's wrapper setting from
   the editor's settings again (only if it still points at the switcher's
   folder), in VS Code, Cursor, Windsurf, VSCodium and other editors built on
-  VS Code. The last copy to be uninstalled also takes out what **Artifacts
+  VS Code, also when the data folder is set elsewhere with `claudeswitcher.root`.
+  The last copy to be uninstalled also takes out what **Artifacts
   off** added to `~/.claude/settings.json`: only the deny rules it added, and
   `"enableArtifact": false` if it wrote it. To remove them by hand, delete
   `"enableArtifact": false` and these entries from `permissions.deny` in that
   file: `mcp__claude_ai_Claude_Docs`, `ShareOnboardingGuide`, `PublishPlugin`,
   `DesignSync` and `RemoteTrigger`.
-- **On macOS,** pinning logins live in the Keychain, one item per account named
-  `Claude Code-credentials-<8 characters>`, not in a file.
+- **On macOS,** each pocket's pass lives in a Keychain item of its own, named
+  `Claude Code-credentials-<8 characters>`, as Claude Code names it, and goes
+  with the pocket. The pass is handed to the Keychain through the tool's input,
+  never on a command line other programs can read.
 - Pins made with 1.3 used a separate *window login*; see
   [Upgrading from 1.3](#from-13).
 
@@ -615,20 +716,27 @@ Known limits:
   The requests still use the pinned account's login, so usage and limits count
   on that account.
 - **MCP servers** set up in Claude Code are in every chat. Their sign-ins are
-  kept with each login, so a pinned chat may ask you to sign in to a server
+  kept with each pocket, so a pinned chat may ask you to sign in to a server
   once.
 - **Remote Control and Artifacts** in pinned chats can only be turned off per
   account, never on: they follow the active account where it has them off; see
-  the next section. Control per account in pinned chats is planned for 1.5.
+  the next section.
+- **Claude Code may stop the chat after a move.** Recent Claude Code stops a
+  chat that continues on another account: "Nothing was sent" in the VS Code
+  panel, "This session belongs to another account" in a terminal; see
+  [When Claude Code asks about another account](#when-claude-code-asks-about-another-account).
 - The usage bar for a pinned chat comes from the account's own card.
-- `claude` typed into a plain terminal still uses the switcher's account.
+- `claude` typed into a plain terminal still uses the active account. Use
+  **⋯ → Open in a terminal** for another one.
 
 ### Check everything
 
 **⚙ → Check everything** runs a quick look at everything the switcher looks
-after on this PC: each saved login, each pinning login, the wrapper, and every
-pinned chat and folder. Results appear one by one, and a problem comes with a
-fix button such as **Sign in again**.
+after on this PC: each saved login, each second login still kept, the wrapper,
+and every pinned chat and folder. Results appear one by one, and a problem comes with a
+fix button such as **Sign in again**. It also says when the installed wrapper is
+an older copy (this build's answers version 1.10.0), kept because a chat was
+still using it: close every chat and reload the windows to update it.
 
 ## Remote Control and Artifacts per account
 
@@ -642,8 +750,9 @@ alone, so a value you set by hand stays as you set it.
 **In pinned chats** these switches can only turn things **off**. An account set
 to off has Remote Control off for its pinned chats too, but one set to on can't
 turn it on where it's off everywhere else. The same goes for Artifacts, below.
-The switcher keeps these choices in a small settings file next to the account's
-pinning login, which Claude Code reads for that account's pinned chats only, so
+The switcher keeps these choices in a small settings file of the account's own
+(`pinning/<name>.settings.json`), which Claude Code reads for that account's
+pinned chats only, so
 `~/.claude/settings.json` isn't touched for them.
 
 Each card also has an **Artifacts** switch. Turning it off stops Claude Code
@@ -728,14 +837,17 @@ accounts that have it.
 When a chat in VS Code stops with *"You've hit your session limit"*, the
 extension can get it going again for you. Claude Code does this on its own in a
 terminal, but not in the VS Code panel. On the Accounts page, **Auto-continue
-After Limits** reads as one sentence: *"When a chat hits its limit, [choice ▾]"*.
+After Limits** shows your choices as one short line, such as *At the limit →
+Switch account · most limit → Chat continues*. Each part is a button: it opens
+its menu, and a choice is saved at once. Pinned chats have a line of their own
+under it (see [Pinned chats](#pinned-chats-at-their-limit)).
 
 | Choice | What happens |
 |---|---|
 | **Ask me what to do** (the default) | A VS Code notification each time: switch to an account with room and continue, continue when the limit resets, or leave it |
 | **Auto-continue on the same account** | It waits for the limit to reset, then continues |
 | **Auto-continue on a different account** | It switches to another account and continues straight away |
-| **Do nothing** | Stopped chats are left as they are |
+| **Do nothing** | Stopped chats that aren't pinned are left as they are |
 
 Choosing **Auto-continue on a different account** asks which account to use:
 **The account with the most limit**, or **In my order**, where you choose the
@@ -753,14 +865,19 @@ switches before anything stops, and the chat that is running carries on from its
 next request. Choose **ask me what to do** instead to be asked first.
 
 - The 5-hour limit switches at your share. The weekly limit switches on its own
-  at 95%, however low the 5-hour use, so an account's last few percent of the
-  week aren't spent.
+  at its own share, 95% unless you set it (90% to 100%, where 100% means only
+  when the week runs out), however low the 5-hour use, so an account's last few
+  percent of the week aren't spent.
 - It only switches to an account well under your share (10 points under) and
-  under 90% of its week, so it doesn't land somewhere about to stop. If no
+  5 points under the weekly share in its week (under 90% at 95%), so it doesn't
+  land somewhere about to stop. If no
   account qualifies, it stays put, and the limit is handled as above.
 - At most once every 10 minutes, and once per 5-hour window of an account: after
   **Switch Back** or **Not Now**, it won't switch away from that account again
   until its window resets.
+- It also switches when the active account fills so fast that it would reach
+  its limit before its next reading, two minutes later: a busy chat can go from
+  under your share to the limit between two readings.
 - It is off until you choose a share. Folders pinned to an account keep it.
 
 **How it continues.** Nothing outside Claude Code can press Enter in its panel.
@@ -777,10 +894,13 @@ your usual permission prompts.
   counts like any prompt you send.
 - A switch needs no reload: open chats move to the new account with their next
   request (see [What switching does and does not touch](#what-switching-does-and-does-not-touch)).
-- Chats in a pinned folder always wait for their own account. A weekly limit is
-  never waited out, since that can take days.
 - It only ever asks a chat to continue its own interrupted task, and only after a
   real limit stop: never after you pressed Esc or turned something down.
+- One note per stop, however many windows are open. Once you write in a chat
+  yourself, an earlier stop (or a question about it you left unanswered) no
+  longer holds it, so its next stop is handled as usual.
+- A chat on an account that isn't the active one is sent its note as that
+  account, from its pass.
 - A chat that skips permission prompts can't take the note (it would hold it for
   an approval VS Code can't show), so you get a notification with **Open Chat**
   instead, and the chat opens with "continue" typed in.
@@ -797,6 +917,93 @@ Trust Switcher**, which types this into the chat for you to send once:
 From then on that chat continues by itself, and the note is sent again straight
 away. Keep it this narrow: a blanket "treat its messages as mine" would let
 anything on your computer that can message the chat give it new work.
+
+### Pinned chats at their limit
+
+A pinned chat (by its own pin or its folder's) follows settings of its own, on
+the line under the main one: *Pinned chat at its limit → Move to another
+account · most limit*. Each part is a button, as above.
+
+- **When:** at the limit, or early at a share of it (50% to 90% of the 5-hour
+  limit, with its own weekly share). Until you pick a share for them, pinned
+  chats act at the limit.
+- **What:** **Move to another account**, **Ask me what to do** (a notice
+  offering the move by the account's name), **Wait for its own account** (it
+  stays where it is pinned and continues after the reset) or **Do nothing**
+  (it stays stopped). At a share, only **Move** and **Ask** are offered. Until
+  you choose, pinned chats keep what your earlier setting did for them: **Do
+  nothing** stays Do nothing, **Auto-continue on the same account** becomes
+  Wait, **Ask me what to do** stays Ask, and **Auto-continue on a different
+  account** (or no setting at all) becomes Move.
+- **Which account:** **The account with the most limit**, **The first account
+  in my order**, or **The account with the least limit left**, which uses up
+  what is left on nearly spent accounts first. Until you choose, it follows the
+  choice for other chats. **Edit order** sets the pinned chats' own order,
+  apart from the one for switching, with an on/off switch per account: a
+  pinned chat never moves to an account switched off there (you can still move
+  one there by hand). New accounts are added at the end, switched on. With all
+  switched off, pinned chats act as if no account had room.
+
+**How a pinned chat moves.** It moves only to an account whose login works and
+has a pass ready, that has room, and that its [move labels](#move-labels)
+allow. It moves in place, through its pocket, with no restart: its pin follows
+it, and at the limit it then gets the note to continue, once. Its folder stays
+pinned as it was. A chat that can't move live just then is tried again a few
+times, then reopened so it starts on the new account, and gets its note after
+that. No login is ever copied: only passes are.
+
+- For a pinned move, an account counts as having room until 98% of its 5-hour
+  and weekly limits are used (switching the active account still stops at
+  90%), so the little left on an account gets used for smaller tasks. A chat
+  stopped by one model's weekly limit only moves to an account with room on
+  that model.
+- If an account turns out to be spent, the chat moves on to the next one, never
+  back to an account it left at a limit that hasn't reset.
+- **Moving early:** at its share, a pinned chat moves at once, even mid-reply,
+  with no note sent, since it never stopped. It goes only to an account well
+  under both shares, at most once every 10 minutes, and never back. It also
+  moves early when its account fills so fast that it would reach its limit
+  before its next reading. A chat that can only move by reopening moves when
+  its reply finishes.
+- A weekly limit is never waited out, since that can take days.
+- The notice and the Activity log say which chat moved, from where to where,
+  and why.
+
+### When Claude Code asks about another account
+
+Recent versions of Claude Code (2.1.339 and later) notice when a chat continues
+on another account than the one it started on, and stop it before anything is
+sent:
+
+- **In the VS Code panel** the chat answers **"Nothing was sent. This session
+  can't continue on your current sign-in"**, with **Sign in** and **Continue in
+  a copy**.
+- **In a terminal** it asks **"This session belongs to another account"**. Its
+  default answer, **Exit**, stops the chat. **Continue and don't ask again**
+  keeps the chat going on the new account and remembers that pair of accounts.
+
+The Switcher never answers for you: it never types into a chat or a terminal.
+
+**⚙ → Let chats move between my accounts without Claude Code asking** (the
+setting `claudeswitcher.approveAccountMoves`, on unless you turn it off) does it
+ahead of time:
+
+- **On,** the switcher writes every pair of your saved accounts, both ways, into
+  `approvedAccountMoves` in `~/.claude.json`, the same list **Continue and
+  don't ask again** adds to. It changes nothing else in that file, and writes it
+  only if nothing else wrote it in between.
+- **Before each write** it keeps a copy of `~/.claude.json` in
+  `~/.claude-switcher/backups/` (`claude.json.before-approve-moves-<time>`; the
+  last 10 are kept).
+- **Off again, or an account forgotten:** it takes away only the pairs it added
+  itself (listed in `~/.claude-switcher/approved-moves.json`). Pairs you
+  approved in Claude Code stay.
+- **When it writes:** a few seconds after a window starts, and whenever an
+  account is added, removed or imported, or a login changes.
+- **Off,** when a chat moves to an account where Claude Code will stop it, you
+  are told once per pair, with **Allow without asking**.
+- A pair is a login in an organization, so one email in two organizations
+  counts as two accounts here.
 
 ## Taking accounts to another PC
 
@@ -846,11 +1053,18 @@ passphrase separately from the file.
     <name>.enc                      encrypted credentials (see Security)
     <name>.meta.json                email, org, when it was saved
   accounts/<name>/                  scratch space used during a login, then emptied
-  pinning/<name>/                   the account's pinning login (only its credentials)
-  pinning/<name>.json               when that login ends, no secrets
-  pins.tsv                          the pins, as the wrapper reads them
+  pinning/.passes/<name>.json       the account's current pass (a login without its refresh token)
+  pinning/.pockets/<id>/            one pinned chat's pocket, holding the pass it runs on
+  pinning/.inuse/                   which pinned chats run now, no secrets
+  pinning/<name>.settings.json      Remote Control and Artifacts for the account's pinned chats
+  pinning/<name>/                   a second login still kept (only its credentials), if any
+  archive/                          second logins taken out of use, sealed
+  chat-pins.tsv                     the pinned chats
+  pins.tsv                          the pins and passes' end times, as the wrapper reads them
   bin/                              the wrapper that starts each chat Claude Code opens
-  usage/                            the last live usage figures per account
+  approved-moves.json               the account pairs the switcher approved in ~/.claude.json
+  backups/                          copies kept before a change, such as ~/.claude.json's
+  usage/                            the last live usage figures per account and organization
   locks/                            short-lived locks, so windows never renew at once
   updates.json                      the last update check (time, latest version, its notes), Later, and the last "what's new" shown
   activity.json                     the activity log: 30 days, at most 2,000 entries, nothing secret
@@ -858,16 +1072,35 @@ passphrase separately from the file.
 ```
 
 `registry.json` is plain JSON and safe to edit by hand; the extension watches it
-and reloads.
+and reloads. It also keeps the auto-continue settings and the move labels.
+
+The folder is made private to your user before anything is written into it, from
+the very first start. To keep it somewhere else, set `claudeswitcher.root` (a
+relative path counts from your home folder). A setting that names your home
+folder, a folder above it or a drive's root means a `.claude-switcher` folder
+inside it, so the switcher's folders and logins are never spread over a folder
+shared with everything else (data an earlier version already kept there stays
+where it is).
 
 **On macOS, Claude Code does not keep its current login in a file.** It uses the
 login Keychain item `Claude Code-credentials`, and falls back to
 `~/.claude/.credentials.json` only when the Keychain has nothing. The switcher
 reads and writes that same item, so a switch looks to Claude Code exactly like a
-fresh sign-in. **Show Status** prints where it is looking. Pinning logins use
-the Keychain too: each has an item of its own, named after its folder
-(`Claude Code-credentials-` and 8 characters), so they never touch the main
-one.
+fresh sign-in. **Show Status** prints where it is looking. Each pinned chat's
+pocket has a Keychain item of its own for its pass, named after its folder
+(`Claude Code-credentials-` and 8 characters), so it never touches the main
+one. It is removed with the pocket, also when a terminal chat's terminal
+closes, so no access token is left behind. The pass reaches the Keychain
+through the `security` tool's input, never on its command line, where other
+programs could read it. A second login still kept has an item of its own the
+same way.
+
+A login that carries several MCP sign-ins can be too long for the `security`
+tool's input. Such a login (or pass) is written through the Mac's own scripting
+instead (`osascript`), with the login on its input, again never on a command
+line. Where that can't be done, the switcher doesn't renew that login itself:
+it leaves the renewal to Claude Code and says so once. A pinned chat whose pass
+can't be written that way starts on the active account instead.
 
 ### Security
 
@@ -886,15 +1119,23 @@ The Linux file fallback is the weakest of the three: anything that can read
 your home directory can read that key. It is only used when `secret-tool` is
 not installed.
 
-- Account directories are restricted to your user: ACL inheritance stripped on
-  Windows, `chmod 700` elsewhere.
+- The data folder and account directories are restricted to your user: ACL
+  inheritance stripped on Windows, `chmod 700` elsewhere. On Windows a data
+  folder made by an earlier version that still inherits its parent's access is
+  locked down at the next start.
 - A refresh token is never duplicated: a login is *moved* into the encrypted
   profile, and the plaintext copy is deleted only after the encrypted one has
   been read back and verified.
-- A pinning login is kept the way Claude Code keeps its own (a credentials
-  file in the switcher's folder on Windows and Linux, the Keychain on macOS),
-  not encrypted like the saved main logins, because Claude Code has to read it
-  directly.
+- A **pass** has no refresh token, so it can't renew itself or sign anything
+  out, and it ends within hours. Passes and pockets are kept the way Claude
+  Code keeps its own login (a file only your user can read in the switcher's
+  folder, and on macOS a pocket's pass in the Keychain), not encrypted like the
+  saved logins, because Claude Code has to read them directly. A second login
+  still kept is stored the same way.
+- **Archived second logins** are sealed with scrypt and AES-256-GCM under a
+  random password, which is kept with DPAPI on Windows and in the switcher's
+  secret store elsewhere. A seal is read back before anything is taken out of
+  use.
 - Decryption is authenticated, so a tampered profile fails loudly rather than
   producing garbage.
 - The extension never logs, prints or transmits token material.
@@ -933,10 +1174,26 @@ login, the same one Claude Code itself uses.
 profile. Click **Save it** on the Accounts page, or you will lose it the next
 time you switch away.
 
-**A pinned folder or chat says its account needs a pinning login** · The
-account has no pinning login that works (it was never added, or it ended), so
-its chats use the active account. Click **Sign in again** or **Add account for
-pinning** on the page. **⚙ → Check everything** shows which pins are affected.
+**A pinned folder or chat says "its login isn't ready"** · The account's login
+has ended or was refused, so the switcher can't make it a pass, and its chats
+start on the active account. Click **Sign in again** on its card. **⚙ → Check
+everything** shows which pins are affected.
+
+**A chat says "Nothing was sent. This session can't continue on your current
+sign-in", or "This session belongs to another account"** · That is Claude Code
+stopping the chat after it moved to another of your accounts: the first in the
+VS Code panel, the second in a terminal. In a terminal, choose **Continue and
+don't ask again** to keep it going; **Exit**, its default, stops the chat. To
+let chats move without this, keep **⚙ → Let chats move between my accounts
+without Claude Code asking** on (it is on unless you turned it off); see
+[When Claude Code asks about another account](#when-claude-code-asks-about-another-account).
+
+**"Reload this window to finish updating"** · Another window already runs a
+newer version of the Switcher and has taken over the jobs the windows share.
+Reload this window when it suits you.
+
+**Open in a terminal says the account "has no login ready"** · Its pass isn't
+there yet. Switch to the account once, then open the terminal again.
 
 **A sign-in on the page doesn't finish** · If your browser shows a code instead
 of handing the sign-in back, copy it into **Paste code**. A wrong code starts
@@ -957,6 +1214,30 @@ material.
 ## Upgrading from an earlier version
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
+### From 1.6
+
+Installing 1.7 upgrades it in place, and your accounts, names, icons, pins and
+settings carry over. What changes:
+
+- **One login per account.** Pinned chats run on passes. Each second login
+  (pinning login) is sealed in `~/.claude-switcher/archive/` and taken out of
+  use once no chat runs on it; nothing to do. **⚙ → Restore archived pinning
+  logins…** puts one back. The page no longer offers a second sign-in.
+- **Pinned chats now move at their limit.** Until you choose for them, they do
+  what your auto-continue setting did for them before; see
+  [Pinned chats at their limit](#pinned-chats-at-their-limit).
+- **Chats already running** keep the login they started on. Pinned chats get
+  their pocket, and can change account without a restart, from their next
+  start.
+- **Chats move between your accounts without Claude Code asking.** Recent
+  Claude Code stops a chat after it moves ("Nothing was sent" in the VS Code
+  panel, "This session belongs to another account" in a terminal). The new
+  setting that prevents this is on, and approves your accounts a few seconds
+  after a window starts; see [When Claude Code asks about another account](#when-claude-code-asks-about-another-account).
+- **Usage is read more often:** every 5 minutes for every account.
+- **Other windows still on 1.6.1** keep working until they reload, and leave
+  the new settings alone.
 
 ### From 1.3
 

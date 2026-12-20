@@ -18,6 +18,8 @@ const trackerLib = require('./lib/tracker')
 const locksLib = require('./lib/locks')
 const windowsLib = require('./lib/windows')
 const editionLib = require('./lib/edition')
+const explainLib = require('./lib/explain')
+const readingsLib = require('./lib/readings')
 const editorsLib = require('./lib/editors')
 const moveLib = require('./lib/movefile')
 const transferLib = require('./lib/transfer')
@@ -31,6 +33,8 @@ const pageLib = require('./ui/page')
 const welcomeLib = require('./lib/welcome')
 const chatPins = require('./lib/chatpins')
 const loginsLib = require('./lib/logins')
+const chatlinkLib = require('./lib/chatlink')
+const oneloginLib = require('./lib/onelogin')
 const signinLib = require('./lib/signin')
 const healthLib = require('./lib/health')
 const requestsLib = require('./lib/requests')
@@ -39,6 +43,7 @@ const updatesLib = require('./lib/updates')
 const remoteLib = require('./lib/remoteaccess')
 const remoteContract = require('./lib/remote-contract')
 const activityLib = require('./lib/activity')
+const terminalsLib = require('./lib/terminals')
 
 const DEFAULT_NAME = store.DEFAULT_NAME
 const VIEW_ID = 'claudeswitcher.accountsView'
@@ -140,7 +145,7 @@ function applyPin() {
   let name = null
   try { name = folder ? store.getPin(root(), folder) : null } catch (e) { pinState = { error: e && e.message }; return }
   if (!name) { pinState = null; return }
-  const ready = pinningReady(name)
+  const ready = pinningWorks(name) || passReadyNow(name)
   pinState = { source: 'pin', name, ready, folder, problem: ready ? null : 'no-pinning' }
 }
 
@@ -168,12 +173,229 @@ function repin() {
 function runningOn() {
   const out = new Map()
   try { for (const u of loginsLib.listInUse(root())) if (u.sessionId && u.name) out.set(u.sessionId, u.name) } catch {  }
+  for (const p of pocketList()) {
+    if (p.follow) continue
+    if (p.sessionId && p.account) out.set(p.sessionId, p.account)
+    else if (p.sessionId && p.account === null) out.delete(p.sessionId)
+  }
   return out
+}
+
+function pinTick() {
+  let running = null
+  let seats = null
+  return {
+    get running() { return running || (running = runningOn()) },
+    get seats() { return seats || (seats = seatList()) },
+  }
+}
+
+let seatsModule
+let seatsOverride = null
+function seatsLib() {
+  if (!seatsOverride && seatsModule === undefined) {
+    try { seatsModule = require('./lib/seats') } catch (e) {
+      seatsModule = null
+      if (!e || e.code !== 'MODULE_NOT_FOUND') log('seats: ' + (e && e.message))
+    }
+  }
+  const m = seatsOverride || seatsModule
+  try { return m && m.supported(process.platform) ? m : null } catch { return null }
+}
+
+let pocketsModule
+let pocketsOverride = null
+function pocketsLib() {
+  if (!pocketsOverride && pocketsModule === undefined) {
+    try { pocketsModule = require('./lib/pockets') } catch (e) {
+      pocketsModule = null
+      if (!e || e.code !== 'MODULE_NOT_FOUND') log('pockets: ' + (e && e.message))
+    }
+  }
+  const m = pocketsOverride || pocketsModule
+  try { return m && m.supported(process.platform) ? m : null } catch { return null }
+}
+
+const isPocket = (x) => !!x && x.kind === 'pocket'
+const asPocket = (x) => ({ ...x, kind: 'pocket' })
+
+function pocketList() {
+  const p = pocketsLib()
+  if (!p) return []
+  try { return (p.list(root()) || []).filter(Boolean).map(asPocket) } catch (e) { log('pockets: ' + (e && e.message)); return [] }
+}
+
+function pocketsOfChat(chatId) {
+  const p = pocketsLib()
+  if (!p) return []
+  try { return (p.forChat(root(), chatId) || []).filter(Boolean).map(asPocket) } catch (e) { log('pockets: ' + (e && e.message)); return [] }
+}
+
+function terminalPockets() { return pocketsLib() }
+
+function seatList() {
+  const out = pocketList()
+  const s = seatsLib()
+  if (!s) return out
+  try { return out.concat(s.list(root()) || []) } catch (e) { log('seats: ' + (e && e.message)); return out }
+}
+
+async function linkChatsNow() {
+  if (!chatlinkLib.pending()) return
+  try { await chatlinkLib.refresh() } catch {  }
+}
+
+function pinnedAway(list) {
+  let pins
+  try { pins = new Map(chatPins.read(root()).map((p) => [p.id, p])) } catch { return [] }
+  if (!pins.size) return []
+  const by = new Map()
+  for (const p of list || pocketList()) {
+    const pin = p.sessionId ? pins.get(p.sessionId) : null
+    if (!pin || !(p.follow || (p.linked && p.account !== pin.name))) continue
+    if (!by.has(p.sessionId)) by.set(p.sessionId, { pin, pockets: [] })
+    by.get(p.sessionId).pockets.push(p)
+  }
+  return [...by.values()]
+}
+
+function pinnedPocketIds() {
+  let pins
+  try { pins = new Map(chatPins.read(root()).map((p) => [p.id, p.name])) } catch { return [] }
+  if (!pins.size) return []
+  const works = new Map()
+  const ok = (name) => { if (!works.has(name)) works.set(name, pinningWorks(name)); return works.get(name) }
+  return pocketList().filter((p) => p.sessionId && pins.has(p.sessionId) && ok(pins.get(p.sessionId))).map((p) => p.id)
+}
+
+let settlingPins = null
+const settleSaid = new Map()
+function settlePinnedPockets() {
+  if (settlingPins) return settlingPins
+  settlingPins = (async () => {
+    for (const { pin, pockets } of pinnedAway()) {
+      const title = liveTitle(pin.id, pin.title) || pin.title || pin.id
+      const how = pockets.some((x) => x.linked) ? ' (found it by its process)' : ''
+      if (!pinningWorks(pin.name)) {
+        if (settleSaid.get(pin.id) !== 'no-login:' + pin.name) {
+          settleSaid.set(pin.id, 'no-login:' + pin.name)
+          log('chat pins: "' + title + '" is pinned to "' + pin.name + '", which has no pass or pinning login ready yet; it moves there, without a restart, once it has one')
+        }
+        continue
+      }
+      const r = await movePockets(pockets, pin.name, 'pinned')
+      if (r.ok) {
+        settleSaid.delete(pin.id)
+        waitingChats.delete(pin.id)
+        log('chat pins: pinned "' + title + '" to "' + pin.name + '" without a restart' + how)
+      } else if (settleSaid.get(pin.id) !== r.reason + ':' + pin.name) {
+        settleSaid.set(pin.id, r.reason + ':' + pin.name)
+        log('chat pins: couldn\'t move "' + title + '" to "' + pin.name + '" without a restart (' + r.reason + '); tried again in the next round')
+      }
+    }
+  })().catch((e) => log('chat pins: ' + (e && e.message))).finally(() => { settlingPins = null })
+  return settlingPins
+}
+
+function seatOf(chatId, tick) {
+  if (!chatId) return null
+  if (tick) {
+    const all = tick.seats.filter((x) => x && x.sessionId === chatId)
+    return all.length ? all : null
+  }
+  const all = pocketsOfChat(chatId)
+  const s = seatsLib()
+  if (s) {
+    try { all.push(...(s.allForChat ? s.allForChat(root(), chatId) : [s.forChat(root(), chatId)].filter(Boolean))) } catch (e) { log('seats: ' + (e && e.message)) }
+  }
+  return all.length ? all : null
+}
+
+async function turnSeat(handles, to, why) {
+  if (!handles || !handles.length) return { ok: false, reason: 'no-seat' }
+  const pockets = handles.filter(isPocket)
+  const seats = handles.filter((x) => !isPocket(x))
+  if (!pockets.length) return turnSeats(seats, to)
+  const r = await movePockets(pockets, to, why)
+  if (!r.ok || !seats.length) return r
+  const t = await turnSeats(seats, to)
+  if (!t.ok) {
+    for (const from of new Set(pockets.map((x) => x.account).filter((a) => a && a !== to))) {
+      const back = await movePockets(pockets.filter((x) => x.account === from), from, 'put back')
+      if (!back.ok) log('pockets: couldn\'t put a pocket back on "' + from + '" after its seat couldn\'t be turned (' + back.reason + ')')
+    }
+  }
+  return t
+}
+
+async function movePockets(pockets, to, why) {
+  const p = pocketsLib()
+  if (!p || !pockets.length) return { ok: false, reason: 'no-pocket' }
+  try {
+    const r = await p.move(root(), pockets.map((x) => x.id), to, { log: (m) => log('pockets: ' + m) })
+    if (r && r.ok) { tellUnapprovedMoves(pockets.map((x) => x.account), to); syncTerminalChats(why) }
+    if (r && (r.ok || r.reason === 'same')) return { ok: true }
+    return { ok: false, reason: (r && r.reason) || 'error', detail: r && r.detail }
+  } catch (e) {
+    return { ok: false, reason: 'error', detail: e && e.message }
+  }
+}
+
+async function turnSeats(seats, to) {
+  const s = seatsLib()
+  if (!s || !seats || !seats.length) return { ok: false, reason: 'no-seat' }
+  try {
+    const r = await s.move(root(), seats.map((x) => x.id), to, {
+      log: (m) => log('seats: ' + m),
+      onProblem: () => seatMixupCheck(),
+    })
+    if (r && r.ok) tellUnapprovedMoves(seats.map((x) => x.account), to)
+    if (r && (r.ok || r.reason === 'same')) return { ok: true }
+    return { ok: false, reason: (r && r.reason) || 'error', detail: r && r.detail }
+  } catch (e) {
+    return { ok: false, reason: 'error', detail: e && e.message }
+  }
+}
+
+const SEAT_RETRY_REASONS = ['renewing', 'locked']
+const SEAT_RETRIES = 3
+let seatRetryMs = 20 * 1000
+
+async function turnSeatRetrying(chatId, to, first, goOn, why) {
+  let seats = first
+  let r = await turnSeat(seats, to, why)
+  for (let i = 0; i < SEAT_RETRIES && !r.ok && SEAT_RETRY_REASONS.includes(r.reason); i++) {
+    await new Promise((res) => setTimeout(res, seatRetryMs))
+    if (!goOn()) return { ok: false, reason: 'given-up' }
+    seats = seatOf(chatId)
+    if (!seats) return { ok: false, reason: 'no-seat' }
+    r = await turnSeat(seats, to, why)
+  }
+  return r
+}
+
+function seatMixupCheck() {
+  const s = seatsLib()
+  if (!s || !s.takeMixup) return
+  let r = null
+  try { r = s.takeMixup(root()) } catch { r = null }
+  if (!r) return
+  const line = s.mixupLine(r)
+  log('seats: told: ' + line)
+  logAct({ kind: 'seatmixup', line }, { key: 'seatmixup:' + (r.at || Date.now()) })
+  notify('warn', line + ' Don\'t sign in or out on these two accounts; send the Switcher\'s Output lines.')
 }
 
 function claudeCacheMixed() {
   const active = profilesLib.activeProfile(root())
-  try { return loginsLib.listInUse(root()).some((u) => u.name && u.name !== active) } catch { return false }
+  try { if (loginsLib.listInUse(root()).some((u) => u.name && u.name !== active)) return true } catch {  }
+  return followingElsewhere(active).size > 0
+}
+
+function followingElsewhere(active) {
+  const out = new Set()
+  for (const p of pocketList()) if (p.follow && p.account && p.account !== active) out.add(p.account)
+  return out
 }
 
 function accountCtx() {
@@ -253,7 +475,7 @@ function updateStatusBar() {
   const disp = active ? store.displayOf(root(), active) : null
   const label = (disp && disp.label) || active || (id && id.email) || 'not saved'
   const launched = windowPinnedDir()
-  statusBar.command = 'claudeswitcher.globalSwitch'
+  statusBar.command = { command: 'claudeswitcher.globalSwitch', title: 'Open Accounts', arguments: ['page'] }
   const until = loginExpiryOf(active, null, true)
   statusBar.text = store.iconText((disp && disp.icon) || 'account') + ' ' + label + updateMark()
   statusBar.backgroundColor = active ? undefined : new vscode.ThemeColor('statusBarItem.warningBackground')
@@ -280,7 +502,7 @@ function usageShort(usage) {
   const sc = Array.isArray(usage.scoped) ? usage.scoped[0] : null
   const model = sc && sc.scope && sc.scope.model && sc.scope.model.display_name
   const cells = [
-    usage.session ? p(usage.session) : null,
+    usage.session && p(usage.session) ? '5h ' + p(usage.session) : null,
     sc && p(sc) ? String(model || 'S').charAt(0).toUpperCase() + ' ' + p(sc) : null,
     usage.weekly && p(usage.weekly) ? 'W ' + p(usage.weekly) : null,
   ].filter(Boolean)
@@ -325,7 +547,7 @@ function focusedChatPin() {
     const view = t && t.input && t.input.viewType
     if (typeof view !== 'string' || !/claudeVSCodePanel$/.test(view)) return null
     const p = chatPins.read(root()).find((x) => chatPins.tabMatches(t.label, x.title))
-    return p && pinningReady(p.name) ? p.name : null
+    return p && pinningWorks(p.name) ? p.name : null
   } catch { return null }
 }
 
@@ -378,13 +600,31 @@ function scanPhone() {
   } catch (e) { log('activity log (phone): ' + (e && e.message)) }
 }
 
+let seenLoginKey
+
+function liveLoginKey(creds) {
+  const end = profilesLib.loginExpiresAt(creds)
+  if (end) return 'end:' + end
+  const rt = oauthRt(creds)
+  return rt ? 'rt:' + require('crypto').createHash('sha256').update(rt).digest('hex').slice(0, 16) : null
+}
+
 function refreshContext() {
   if (!editionLib.hasFeature(edition, 'context')) return
   try {
     try {
       const prev = store.getLiveLog(root()).slice(-1)[0]
       const now = profilesLib.activeProfile(root())
-      if (store.recordLive(root(), now, undefined, 'seen')) {
+      let owner = null
+      let loginKey = null
+      try {
+        const c = profilesLib.liveCredentials(); owner = profilesLib.loginOwner(root(), c, now); loginKey = liveLoginKey(c)
+        const p = pocketsLib()
+        if (p && typeof p.noteLiveMcp === 'function') p.noteLiveMcp(c)
+      } catch { loginKey = seenLoginKey }
+      const loginChanged = seenLoginKey !== undefined && loginKey !== seenLoginKey
+      seenLoginKey = loginKey
+      if ((owner === now || (owner === null && loginChanged)) && store.recordLive(root(), now, undefined, 'seen')) {
         const at = (store.getLiveLog(root()).slice(-1)[0] || {}).at
         logAct({ kind: 'switch', by: 'seen', from: prev && prev.name, fromLabel: prev && labelOf(prev.name), to: now, toLabel: labelOf(now) },
           { key: 'seen:' + (prev ? prev.name : '') + '>' + now + ':' + at })
@@ -469,6 +709,7 @@ function contextByAccount() {
 }
 
 function orgOf(name) {
+  try { const w = profilesLib.savedWho(root(), name); if (w.orgUuid) return w.orgUuid } catch {  }
   try {
     const j = JSON.parse(fs.readFileSync(path.join(store.configDir(root(), name), '.claude.json'), 'utf8'))
     return (j && j.oauthAccount && j.oauthAccount.organizationUuid) || null
@@ -482,6 +723,7 @@ const PREFS = {
   statusUsage: { key: 'statusBar.usage', def: true },
   statusLoginDays: { key: 'statusBar.loginDays', def: true },
   confirmOrgSwitch: { key: 'confirmOrganizationSwitch', def: true },
+  approveMoves: { key: 'approveAccountMoves', def: true },
   trackAll: { key: 'trackAllAccounts', def: true },
   accountsView: { key: 'accountsView', def: 'tab', values: ['tab', 'sidebar'] },
   askSecondLogin: { state: 'claudeswitcher.askSecondLogin', def: true },
@@ -566,7 +808,7 @@ function useCell(l, withTime) {
 function usageOfAccount(name) {
   const r = snapshotRows().find((x) => x.name === name)
   if (!r) return null
-  return { session: r.session || null, weekly: r.weekly || null, scoped: r.scoped ? [r.scoped] : [], fetchedAtMs: r.fetchedAtMs || null, stale: !!r.stale }
+  return { session: r.session || null, weekly: r.weekly || null, scoped: r.scoped ? [r.scoped] : [], fetchedAtMs: r.fetchedAtMs || null, stale: !!r.stale, staleWhy: r.staleWhy || null }
 }
 
 function snapshotRows() {
@@ -580,22 +822,26 @@ function staleLine(cur, usage) {
   const who = mdEscape(labelOf(cur.name) || 'This account')
   const why = 'a chat runs on another account\'s pinning login, so Claude Code\'s own figures can\'t be told apart, and the Switcher hasn\'t read newer ones ' +
     '(usage tracking is off, or Anthropic asked it to wait).'
+  if (usage && usage.stale && usage.fetchedAtMs && usage.staleWhy === 'failing') return '_' + who + '\'s figures are from ' + clockText(usage.fetchedAtMs) + ': its readings have failed since._'
   if (usage && usage.stale && usage.fetchedAtMs) return '_' + who + '\'s figures are from ' + clockText(usage.fetchedAtMs) + ': ' + why + '_'
   if (!usage && !cur.dir && !cur.byKey && claudeCacheMixed()) return '_No current figures for ' + who + ': ' + why + '_'
   return null
 }
 
+function rowOfUsage(name, usage) {
+  const now = Date.now()
+  const top = usage && usage.scoped && usage.scoped[0]
+  const scoped = top ? usageLib.effective(top, now) : null
+  return { name, active: true, needsLogin: false,
+    session: usage ? usageLib.effective(usage.session, now) : null,
+    weekly: usage ? usageLib.effective(usage.weekly, now) : null,
+    scoped: scoped ? { ...scoped, model: usageLib.modelName(top) } : null,
+    fetchedAtMs: (usage && usage.fetchedAtMs) || null }
+}
+
 function usageTooltip(cur, usage) {
   let rows = inOrder(snapshotRows()).sort((a, b) => b.active - a.active)
-  if (!rows.length) {
-    const now = Date.now()
-    const top = usage && usage.scoped && usage.scoped[0]
-    const scoped = top ? usageLib.effective(top, now) : null
-    rows = [{ name: cur.name, active: true, needsLogin: false,
-      session: usage ? usageLib.effective(usage.session, now) : null,
-      weekly: usage ? usageLib.effective(usage.weekly, now) : null,
-      scoped: scoped ? { ...scoped, model: usageLib.modelName(top) } : null }]
-  }
+  if (!rows.length) rows = [rowOfUsage(cur.name, usage)]
   const named = rows.find((r) => r.scoped && r.scoped.model && r.scoped.model !== 'scoped')
   const model = named ? named.scoped.model : 'Fable'
 
@@ -609,6 +855,7 @@ function usageTooltip(cur, usage) {
     let name
     if (r.needsLogin) name = label + ' · login expired'
     else if (r.active || !r.name) name = '**' + label + '**'
+    else if (r.pinningOnly) name = label + ' · pinning only'
     else {
       name = '[' + label + '](command:claudeswitcher.switchTo?' + encodeURIComponent(JSON.stringify([r.name])) +
         ' "Switch every window that isn\'t pinned to ' + label + '")'
@@ -617,17 +864,20 @@ function usageTooltip(cur, usage) {
           ' "Start a 5-hour session for ' + label + '")'
       }
     }
-    const cells = r.needsLogin ? ['n/a' + GAP, 'n/a' + GAP, 'n/a']
+    const cells = r.needsLogin ? ['sign in again' + GAP, '–' + GAP, '–']
       : [(r.noSession ? 'none' : useCell(r.session, true)) + GAP, useCell(r.weekly, true) + GAP, useCell(r.scoped, false)]
     table.push('| ' + (r.name && r.name === cur.name ? '$(check)' : '') + ' | ' + name + ' | ' + cells.join(' | ') + ' |')
   }
 
   const extra = usageLib.extraText(usage)
+  const ownRow = (cur.name && rows.find((r) => r.name === cur.name)) || (usage ? rowOfUsage(cur.name, usage) : null)
   return trustedTip([
+    mdEscape(explainLib.liveLine(cur.name ? labelOf(cur.name) : null, ownRow, Date.now(), { pinned: !!cur.pinned })),
     table.join('\n'),
     staleLine(cur, usage),
     extra ? 'Extra usage for ' + mdEscape(labelOf(cur.name) || 'this account') + ': ' + extra + ' this month.' : null,
     'Click to update every account.  \nClick a name to switch to that account globally.  \n_(pinned folders are unaffected)_',
+    'Auto-continue: ' + (autoContinueOn() ? explainLib.sharesText(store.getAutoContinue(root()), model) : 'off'),
   ], ['claudeswitcher.switchTo', 'claudeswitcher.startSession'])
 }
 
@@ -643,8 +893,104 @@ function sessionRunning(limit) {
 }
 
 function canStartSession(row) {
-  return editionLib.hasFeature(edition, 'startSession') && !!row && !!row.name && !row.active && !row.needsLogin &&
+  return editionLib.hasFeature(edition, 'startSession') && !!row && !!row.name && !row.active && !row.needsLogin && !row.pinningOnly &&
     !row.noSession && !sessionRunning(row.session) && !startingSessions.has(row.name)
+}
+
+let cardNoteSeq = 0
+const cardNotesSent = []
+function sendCardNote(name, text, tone) {
+  const msg = { type: 'cardNote', name, text: String(text || '').slice(0, 300), tone: tone === 'fail' ? 'fail' : 'ok', id: 'n' + Date.now().toString(36) + '-' + (++cardNoteSeq) }
+  cardNotesSent.push(msg)
+  if (cardNotesSent.length > 50) cardNotesSent.shift()
+  const targets = []
+  if (panel && panel.visible) targets.push(panel.webview)
+  if (view && view.visible) targets.push(view.webview)
+  for (const w of targets) w.postMessage(msg).then(() => {}, () => {})
+  return targets.length > 0
+}
+
+function noteOrNotify(name, text, tone) {
+  if (sendCardNote(name, text, tone)) return
+  notify(tone === 'fail' ? 'warn' : 'info', text)
+}
+
+const updatingOne = new Set()
+async function updateAccount(nameArg) {
+  const name = typeof nameArg === 'string' && profilesLib.exists(root(), nameArg) ? nameArg : null
+  if (!name || updatingOne.has(name)) return
+  updatingOne.add(name)
+  const started = Date.now()
+  let fail = null
+  let skipped = null
+  try {
+    if (name === profilesLib.activeProfile(root())) {
+      const live = (await refreshLiveQuietly()).live || {}
+      if (live.failed) fail = live.failed
+      else if (live.skipped) skipped = live.skipped
+    } else {
+      const r = await trackerLib.poll(root(), name, { force: true })
+      if (r.skipped === 'needs-login' || r.skipped === 'token-expired') fail = 'it needs signing in again.'
+      else if (r.skipped === 'paused' || r.failed === 'rate-limited') fail = explainLib.readFailText('rate')
+      else if (r.skipped === 'busy') skipped = 'another window is reading it now.'
+      else if (r.skipped === 'live') skipped = 'it became the live account just now; its figures come with the live account\'s next reading.'
+      else if (r.skipped === 'moving') skipped = 'its login is being moved just now.'
+      else if (r.skipped) skipped = 'it couldn\'t be read just now.'
+      else if (r.failed) fail = explainLib.plainError(r.reason)
+    }
+  } catch (e) {
+    log('update usage of "' + name + '": ' + (e && e.message))
+    fail = explainLib.plainError(e)
+  } finally { updatingOne.delete(name) }
+  const row = snapshotRows().find((r) => r.name === name)
+  if (!fail && row && row.readFail && readingsLib.triedAt(row.readFail) >= started) fail = explainLib.readFailText(row.readFail.kind)
+  if (!fail && !skipped && !(row && (row.fetchedAtMs || 0) >= started)) skipped = 'no new figures came back.'
+  const n = explainLib.updatedNote(row, fail, skipped)
+  refreshAll()
+  sendCardNote(name, n.text, n.tone)
+}
+
+function updatedNotes(started, live) {
+  const liveName = profilesLib.activeProfile(root())
+  for (const r of snapshotRows()) {
+    if (r.readFail && readingsLib.triedAt(r.readFail) >= started) sendCardNote(r.name, 'Couldn\'t update: ' + explainLib.readFailText(r.readFail.kind), 'fail')
+    else if ((r.fetchedAtMs || 0) >= started) { const n = explainLib.updatedNote(r); sendCardNote(r.name, n.text, n.tone) }
+    else if (r.name === liveName && live && (live.failed || live.skipped)) { const n = explainLib.updatedNote(r, live.failed, live.skipped); sendCardNote(r.name, n.text, n.tone) }
+  }
+}
+
+function recordLiveReading(res) {
+  recordReadingOf(profilesLib.activeProfile(root()), res)
+}
+
+function recordReadingOf(name, res) {
+  if (!name || !res) return
+  try { logReadingChange(name, readingsLib.record(root(), name, res), res) } catch {  }
+}
+
+function liveFailClearedByClaude() {
+  const name = profilesLib.activeProfile(root())
+  if (!name) return
+  const e = readingsLib.readAll(root())[name]
+  if (!e || claudeCacheMixed()) return
+  const c = usageLib.readUsage(null)
+  if (c && (c.fetchedAtMs || 0) > readingsLib.triedAt(e)) recordReadingOf(name, { ok: true })
+}
+
+function logReadingChange(name, seen, res) {
+  if (!seen || !readingsLib.worthLogging(seen.before, seen.after)) return
+  if (!seen.after) log('usage of "' + name + '" can be read again')
+  else log('usage of "' + name + '" couldn\'t be read (' + seen.after.kind + (readingsLib.noAccessOf(seen.after) ? ', no access' : '') + '): ' + ((res && res.reason) || 'no reason given'))
+}
+
+function tellNoAccess() {
+  let names = []
+  try { names = readingsLib.claimUntold(root()).filter((n) => profilesLib.exists(root(), n)) } catch { return }
+  if (!names.length) return
+  for (const n of names) logAct({ kind: 'noaccess', accountLabel: labelOf(n) }, { key: 'noaccess:' + n + ':' + Date.now() })
+  notify('warn', explainLib.batchText(names.map(labelOf), 'may have lost access: its subscription or seat may have ended. It is left out of switching until it can be read again.',
+    'may have lost access (the subscription or seat may have ended)') + (names.length > 1 ? '. They are left out of switching until they can be read again.' : ''), 'Open Accounts')
+    .then((v) => { if (v === 'Open Accounts') openAccounts() }, () => {})
 }
 
 async function startSessionFor(nameArg) {
@@ -658,8 +1004,8 @@ async function startSessionFor(nameArg) {
   }
   const row = snapshotRows().find((r) => r.name === name)
   if (row && sessionRunning(row.session)) {
-    notify('info', '"' + label + '" already has a 5-hour session running. It resets in ' +
-      (usageLib.untilTime(row.session.resetsAt) || 'a moment') + '.')
+    notify('info', '"' + label + '" already has a 5-hour session running. It resets ' +
+      (explainLib.resetWhen(Date.parse(row.session.resetsAt)) || 'in a moment') + '.')
     return
   }
 
@@ -671,15 +1017,18 @@ async function startSessionFor(nameArg) {
       () => kickoffLib.startSession(root(), name, { renew: trackerLib.renew, run: kickoffRun || undefined }))
     if (!res || !res.ok) {
       log('start session for "' + name + '" failed: ' + (res && res.reason))
-      notify('warn', "Couldn't start a session for \"" + label + '": ' + ((res && res.reason) || 'something went wrong') + '.')
+      noteOrNotify(name, "Couldn't start a session for " + label + ': ' + explainLib.plainError((res && res.reason) || ''), 'fail')
       return
     }
     log('started a 5-hour session for "' + name + '"')
     try { await trackerLib.poll(root(), name, { force: true }) } catch (e) { log('usage after start: ' + (e && e.message)) }
     const after = snapshotRows().find((r) => r.name === name)
     const left = after && sessionRunning(after.session) ? usageLib.untilTime(after.session.resetsAt) : null
-    notify('info', 'Started a 5-hour session for "' + label + '".' +
-      (left ? ' It resets in ' + left + '.' : ' Its usage will catch up in a moment.'))
+    const resets = after && sessionRunning(after.session) ? Date.parse(after.session.resetsAt) : NaN
+    if (!sendCardNote(name, Number.isFinite(resets) ? 'Session started: resets ' + clockText(resets) : 'Session started: its usage catches up in a moment', 'ok')) {
+      notify('info', 'Started a 5-hour session for "' + label + '".' +
+        (left ? ' It resets in ' + left + '.' : ' Its usage will catch up in a moment.'))
+    }
   } finally {
     startingSessions.delete(name)
     refreshAll()
@@ -691,7 +1040,7 @@ let keepAliveRun = null
 let limitChecking = false
 const keepAliveBusy = new Set()
 const LIMIT_WORDS = { session: '5-hour limit', weekly: 'weekly limit', model: 'weekly model limit' }
-const ACTIVE_STOP = ['new', 'asked', 'waiting', 'switching', 'sending', 'sent', 'trust']
+const ACTIVE_STOP = ['new', 'asked', 'waiting', 'switching', 'moving', 'sending', 'sent', 'trust']
 
 function autoContinueOn() { return editionLib.hasFeature(edition, 'autoContinue') }
 
@@ -708,8 +1057,8 @@ function chatIsHere(chat) {
   return !!f && contextLib.folderKeys(f).some((k) => sameProject(k, chat.project))
 }
 
-function chatPin(chat) {
-  const running = runningOn().get(chat.id)
+function chatPin(chat, tick) {
+  const running = (tick ? tick.running : runningOn()).get(chat.id)
   if (running) return running
   return pinnedTo(chat)
 }
@@ -756,8 +1105,9 @@ async function roomBackCheck() {
       if (!until || roomPolled.has(k) || Date.now() < until + ROOM_READ_AFTER_MS || trackerRunning) continue
       roomPolled.add(k)
       try {
-        const r = await trackerLib.poll(root(), name, { force: true })
-        if (r && r.polled) read = true
+        const r = await trackerLib.poll(root(), name, { after: until + ROOM_READ_AFTER_MS })
+        if (r && (r.polled || r.skipped === 'fresh')) read = true
+        else if (r && (r.skipped === 'busy' || r.skipped === 'paused')) roomPolled.delete(k)
       } catch (e) { log('room again: read ' + name + ': ' + (e && e.message)) }
     }
     if (read) { res = cardsLib.roomBack(snapshotRows(), roomWaiting, seenFor(), Date.now()); refreshAll() }
@@ -775,8 +1125,12 @@ async function roomBackCheck() {
     for (const f of tell) {
       log('room again: ' + f.name)
       logAct({ kind: 'roomagain', accountLabel: labelOf(f.name) }, { key: 'roomagain:' + f.name + ':' + f.until })
-      notify('info', labelOf(f.name) + ' has room again', 'Switch').then(async (v) => {
-        if (v === 'Switch' && await confirmOrgSwitch(f.name)) await switchTo(f.name, { by: 'roomback' })
+    }
+    if (tell.length) {
+      const first = tell[0].name
+      const btn = 'Switch to ' + labelOf(first)
+      notify('info', explainLib.batchText(tell.map((f) => labelOf(f.name)), 'has room again.', 'have room again') + (tell.length > 1 ? '.' : ''), btn).then(async (v) => {
+        if (v === btn && await confirmOrgSwitch(first)) await switchTo(first, { by: 'roomback' })
       }, () => {})
     }
   } catch (e) {
@@ -792,33 +1146,59 @@ async function checkLimits() {
   try {
     const settings = store.getAutoContinue(root())
     const now = Date.now()
-    for (const [id, e] of Object.entries(autoLib.readState(root()).stops)) {
+    for (const id of Object.keys(autoLib.readState(root()).stops)) {
+      const e = autoLib.readState(root()).stops[id]
+      if (!e || typeof e !== 'object') continue
+      if (e.state === 'waiting' && e.file && autoLib.promptSince(e.file, id, e.stoppedAt)) { writtenPast(id, e); continue }
       if (e.state === 'waiting' && e.resetAt && now >= e.resetAt + autoLib.AFTER_RESET_MS) {
-        if (settings.mode === 'off') { dropWait(id, e); continue }
+        if (e.pinned ? pinnedLeftStopped(settings) : settings.mode === 'off') { dropWait(id, e); continue }
         const live = profilesLib.activeProfile(root())
         if (e.to && e.to !== live) {
-          if (autoLib.hasRoom(snapshotRows().find((r) => r.name === live), e.kind)) {
+          const rows = snapshotRows()
+          if (autoLib.hasRoom(rows.find((r) => r.name === live), e.kind, settings.weekly, liveChatModels(e.model || e.chatModel || null))) {
             log('auto-continue: "' + e.title + '" continues on "' + live + '", which has room, instead of switching to "' + e.to + '"')
-            await deliverNotice(id, live === e.account ? 'reset' : 'switched')
-          } else await switchAndContinue({ ...e, id }, e.to)
+            await deliverNotice(id, live === e.account ? 'reset' : 'switched', { from: 'waiting' })
+          } else {
+            const to = switchTarget(rows, e, settings)
+            if (to === live) await deliverNotice(id, live === e.account ? 'reset' : 'switched', { from: 'waiting' })
+            else if (to) await switchAndContinue({ ...e, id }, to)
+            else noSwitchTarget(id, e)
+          }
         }
-        else await deliverNotice(id, 'reset')
+        else await deliverNotice(id, 'reset', { from: 'waiting' })
       }
+      else if (moveWasCutOff(id, e, now)) moveCutOff(id, e)
+      else if (stepCutOff(e, now)) stepCutOffDone(id, e)
       else if (e.state === 'sent' && now - (e.sentAt || 0) > 45000) followUp(id, e)
-      else if (e.state === 'trust' && autoLib.trusted(e.file, e.trustAt)) await deliverNotice(id, 'reset', { again: true })
+      else if (e.state === 'trust' && autoLib.trusted(e.file, e.trustAt)) await deliverNotice(id, 'reset', { again: true, from: 'trust' })
     }
-    if (settings.mode === 'off') return
+    if (settings.mode === 'off' && pinnedLeftStopped(settings)) return
+    const tick = pinTick()
     for (const c of contextCache.chats) {
       const stop = autoLib.limitStop(c.file)
       if (!stop || now - (stop.at || now) > autoLib.MAX_WAIT_MS) continue
       const known = autoLib.readState(root()).stops
       if (known[stop.id]) continue
-      if (Object.values(known).some((e) => e.chat === c.id && ACTIVE_STOP.includes(e.state) &&
-        now - (e.at || 0) < autoLib.MAX_WAIT_MS)) continue
-      if (!chatIsHere(c) && now - (stop.at || now) < 30000) continue
+      if (Object.values(known).some((e) => stopHolds(e, c.id, now))) continue
+      if (Object.values(known).some((e) => earlyUnderWay(e, c.id, now))) continue
+      const early = earlyMoveOf(c, stop, known, now)
+      if (early) {
+        if (settings.pinned === 'off') continue
+        if (!early.reopenedAt && tick.running.get(c.id) !== early.movedTo) continue
+        if (!chatIsHere(c) && !seatOf(c.id, tick) && phoneReopenable(c.id, liveTitle(c.id, c.title)) !== 'ok' && now - (stop.at || now) < 30000) continue
+        const info = contextLib.sessionInfo(c.id)
+        if (!info || info.status !== 'idle' || !info.inbox || !info.name) continue
+        continueAfterEarlyMove(c, stop, info, early)
+        continue
+      }
+      const plan = pinMovePlan(c, stop, settings, now, tick)
+      if (plan.pinned && settings.pinned === 'off') continue
+      if (settings.mode === 'off' && !plan.to && !(plan.pinned && settings.pinned === 'wait')) continue
+      const since = Math.max(stop.at || now, (handedBack(known, stop.id) || {}).at || 0)
+      if (!(plan.to ? plan.here : chatIsHere(c)) && now - since < 30000) continue
       const info = contextLib.sessionInfo(c.id)
       if (!info || info.status !== 'idle' || !info.inbox || !info.name) continue
-      handleStop(c, stop, info, settings, now)
+      handleStop(c, stop, info, settings, now, plan)
     }
   } catch (e) {
     log('auto-continue: ' + (e && e.message))
@@ -827,29 +1207,258 @@ async function checkLimits() {
   }
 }
 
-function handleStop(chat, stop, info, settings, now) {
+function pinnedLeftStopped(settings) {
+  return settings.pinned === 'off' || (settings.mode === 'off' && settings.pinned === 'wait' && !settings.pinnedSet)
+}
+
+function earlyMoveOf(chat, stop, stops, now) {
+  const at = stop.at || now
+  const to = pinnedTo(chat)
+  let found = null
+  for (const [id, e] of Object.entries(stops)) {
+    if (!e || e.chat !== chat.id || e.early !== true || !e.movedTo || (e.movedTo !== to && !e.turning) || e.state === 'failed') continue
+    if (now - (e.at || 0) >= autoLib.MAX_WAIT_MS || at < (e.at || 0) || (e.reopenedAt && at >= e.reopenedAt)) continue
+    if (!found || e.at > found.at) found = { ...e, id }
+  }
+  return found
+}
+
+function markEarlyReopened(chatId) {
+  const now = Date.now()
+  autoLib.updateState(root(), (s) => {
+    for (const e of Object.values(s.stops)) {
+      if (e && e.chat === chatId && e.early === true && !e.reopenedAt && e.state !== 'failed' && now - (e.at || 0) < autoLib.MAX_WAIT_MS) e.reopenedAt = now
+    }
+  })
+}
+
+async function continueAfterEarlyMove(chat, stop, info, early) {
+  const to = early.movedTo
+  const resetAt = autoLib.resetFor(stop, snapshotRows().find((r) => r.name === early.account))
+  const entry = { id: stop.id, chat: chat.id, file: chat.file, name: info.name, title: chat.title, account: early.account, kind: stop.kind,
+    resetAt, pinned: true, stoppedAt: stop.at || null, old: false, stillRunning: false, to, movedTo: to,
+    permissionMode: stop.permissionMode || null, state: 'new' }
+  if (!autoLib.claim(root(), entry)) return
+  logAct({ kind: 'stop', chatId: chat.id, chat: chat.title, accountLabel: labelOf(early.account), limit: stop.kind, resetAt, asked: false }, { key: 'stop:' + entry.id })
+  log('auto-continue: "' + chat.title + '" stopped at its ' + LIMIT_WORDS[stop.kind] + ' on "' + early.account + '" before its early move to "' + to +
+    '" took effect; it continues on "' + to + '"')
+  if (!(await runsAgainOn(chat.id, to))) {
+    autoLib.mark(root(), entry.id, { state: 'failed' })
+    logAct({ kind: 'continue', chatId: chat.id, chat: chat.title, how: 'switched', accountLabel: labelOf(to),
+      stoppedAt: entry.stoppedAt || undefined, asked: false, outcome: 'failed' }, { key: 'continue:' + entry.id + ':failed:' + Date.now() })
+    postState()
+    log('auto-continue: "' + chat.title + '" didn\'t start again on "' + to + '"\'s pinning login; no notice sent')
+    notify('warn', 'Couldn\'t continue "' + chat.title + '" automatically: it didn\'t start again on ' + labelOf(to) + '\'s pinning login.', 'Continue Now')
+      .then((p) => { if (p) openChat(chat.id, 'continue') }, () => {})
+    return
+  }
+  await deliverNotice(entry.id, 'switched', { from: 'new' })
+}
+
+function moveLabels() {
+  if (!editionLib.hasFeature(edition, 'labels')) return { accounts: {}, chats: {}, folders: {} }
+  try { return store.getLabels(root()) } catch (e) { log('move labels: ' + (e && e.message)); return { accounts: {}, chats: {}, folders: {} } }
+}
+
+function chatLabelsOf(chat, labels) {
+  const l = labels || moveLabels()
+  if (!chat) return []
+  if (l.chats[chat.id]) return l.chats[chat.id]
+  const on = terminalOpenedOn(chat.id)
+  if (on && Array.isArray(l.accounts[on]) && l.accounts[on].length) return l.accounts[on]
+  if (!chat.project) return []
+  for (const [folder, list] of Object.entries(l.folders)) {
+    if (contextLib.folderKeys(folder).some((k) => sameProject(k, chat.project))) return list
+  }
+  return []
+}
+
+let terminalsOnCache = { at: 0, map: new Map() }
+
+function terminalOpenedOn(chatId) {
+  if (!chatId) return null
+  const t = Date.now()
+  if (t - terminalsOnCache.at > 2000) {
+    const map = new Map()
+    for (const p of pocketList()) if (p.terminal && p.sessionId && p.startedOn && !map.has(p.sessionId)) map.set(p.sessionId, p.startedOn)
+    terminalsOnCache = { at: t, map }
+  }
+  return terminalsOnCache.map.get(chatId) || null
+}
+
+function chatsOffLabels(labels) {
+  const l = labels || moveLabels()
+  const out = []
+  let cwds = null
+  for (const [id, from] of runningOn()) {
+    let chat = (contextCache.chats || []).find((c) => c.id === id)
+    if (!chat) {
+      const cwd = (cwds || (cwds = runningCwds())).get(id)
+      chat = cwd ? { id, project: contextLib.projectKey(cwd) } : { id }
+    }
+    if (!pinnedTo(chat)) continue
+    if (autoLib.labelsFit(l.accounts[from], chatLabelsOf(chat, l))) continue
+    const pin = chatPins.read(root()).find((p) => p.id === id)
+    out.push({ id, from, chat, title: liveTitle(id, chat.title || (pin && pin.title)) || chat.title || (pin && pin.title) || 'A chat' })
+  }
+  return out
+}
+
+function runningCwds() {
+  const out = new Map()
+  try { for (const u of loginsLib.listInUse(root())) if (u.sessionId && u.cwd) out.set(u.sessionId, u.cwd) } catch {  }
+  for (const p of pocketList()) if (p.sessionId && p.cwd && !out.has(p.sessionId)) out.set(p.sessionId, p.cwd)
+  return out
+}
+
+function quotedList(titles) {
+  const q = titles.map((t) => '"' + t + '"')
+  return q.length < 2 ? q.join('') : q.slice(0, -1).join(', ') + ' and ' + q[q.length - 1]
+}
+
+async function labelsChanged() {
+  const off = chatsOffLabels()
+  if (!off.length) return
+  const text = quotedList(off.map((c) => c.title)) + (off.length === 1 ? ' now belongs' : ' now belong') + ' on another account because of this label change.'
+  const pick = await notify('info', text, 'Move now', 'Move at the limit')
+  if (pick !== 'Move now') { log('move labels: ' + off.length + ' chat(s) follow the labels at their next move'); return }
+  await moveOffLabels(chatsOffLabels())
+}
+
+async function moveOffLabels(list) {
+  const st = store.getAutoContinue(root())
+  const labels = moveLabels()
+  const rows = snapshotRows()
+  const stuck = []
+  for (const c of list) {
+    const to = autoLib.pickPinnedMove(rows, { exclude: c.from, kind: 'session', model: c.chat.model || null, pick: st.pinnedPick, order: st.pinnedOrder,
+      off: st.pinnedOff, ready: pinningWorks, labels: labels.accounts, chatLabels: chatLabelsOf(c.chat, labels) })
+    if (!to) { stuck.push(c.title); continue }
+    if ((await moveByHandLive(c.id, to, c.title, 'labels')).ok) {
+      notify('info', '"' + c.title + '" moved to ' + labelOf(to) + '. It carried on without restarting.')
+      continue
+    }
+    const r = await applyChatPin(c.id, to, c.title, { reopen: true, quiet: true, safe: true })
+    if (!r.ok) { pinNotSaved(c.title, to); continue }
+    const label = labelOf(to)
+    notify('info', {
+      pinned: '"' + c.title + '" is pinned to ' + label + '. It moves to ' + label + ' the next time it opens.',
+      waiting: '"' + c.title + '" is pinned to ' + label + '. It moves when its current reply finishes.',
+      reopened: '"' + c.title + '" is pinned to ' + label + ' and reopened on it.',
+      'needs-reopen': pinUnsureText('"' + c.title + '"', label),
+    }[r.state] || '"' + c.title + '" is pinned to ' + label + ' now.')
+  }
+  if (stuck.length) {
+    notify('info', 'No account its labels allow has room for ' + quotedList(stuck) + ' now, so ' + (stuck.length === 1 ? 'it stays' : 'they stay') +
+      ' where ' + (stuck.length === 1 ? 'it is' : 'they are') + ' until ' + (stuck.length === 1 ? 'its' : 'their') + ' next limit.')
+  }
+}
+
+async function setLabelsFromPage(m) {
+  const kind = m && m.kind
+  const ok = kind === 'account' ? store.validName(m.key) && profilesLib.exists(root(), m.key)
+    : kind === 'chat' ? chatPins.validId(m.key) && chatPins.read(root()).some((p) => p.id === m.key)
+      : kind === 'folder' ? typeof m.key === 'string' && !!store.getPin(root(), m.key) : false
+  if (!ok || !Array.isArray(m.labels)) return
+  try { store.setLabels(root(), kind, m.key, m.labels) } catch (e) { log('move labels: ' + (e && e.message)); return }
+  refreshAll()
+  await labelsChanged()
+}
+
+function pinningWorks(name) {
+  return !!name && profilesLib.exists(root(), name) && (passReady(name) || (pinningReady(name) && loginsLib.hasLogin(root(), name)))
+}
+
+const PASS_MARGIN_MS = 15 * 60 * 1000
+
+function passReady(name) {
+  if (!name || !pocketsLib()) return false
+  const j = fsx.readJsonLoose(path.join(root(), 'pinning', '.passes', name + '.json'), null)
+  const o = j && (j.claudeAiOauth || j)
+  const end = o && Number(o.expiresAt)
+  return !!(o && o.accessToken && Number.isFinite(end) && end > Date.now() + PASS_MARGIN_MS)
+}
+
+function passReadyNow(name) {
+  if (passReady(name)) return true
+  const pk = name && profilesLib.exists(root(), name) ? pocketsLib() : null
+  if (!pk || typeof pk.writePass !== 'function') return false
+  try { pk.writePass(root(), name) } catch (e) { log('pockets: ' + (e && e.message)) }
+  return passReady(name)
+}
+
+function pinMovePlan(chat, stop, settings, now, tick) {
+  const pinned = chatPin(chat, tick)
+  if (!pinned || settings.pinned === 'wait' || settings.pinned === 'off' || pinnedTo(chat) !== pinned) return { pinned, to: null, here: false }
+  const stops = autoLib.readState(root()).stops
+  const avoid = autoLib.movedAwayFrom(stops, chat.id, now)
+  const labels = moveLabels()
+  const to = autoLib.pickPinnedMove(snapshotRows(), { exclude: pinned, kind: stop.kind, model: stop.model || chat.model || null, pick: settings.pinnedPick,
+    order: settings.pinnedOrder, off: settings.pinnedOff, avoid, ready: pinningWorks, labels: labels.accounts, chatLabels: chatLabelsOf(chat, labels) })
+  if (to && !handedBack(stops, stop.id) && seatOf(chat.id, tick)) return { pinned, to, here: true, seat: true }
+  return { pinned, to, here: !!to && phoneReopenable(chat.id, liveTitle(chat.id, chat.title)) === 'ok' }
+}
+
+function handedBack(stops, stopId) {
+  const e = stops && stops['handback:' + stopId]
+  return e && e.state === 'handed-back' ? e : null
+}
+
+function handBack(entry, why) {
+  const done = autoLib.updateState(root(), (s) => {
+    const cur = s.stops[entry.id]
+    if (!cur || cur.state !== 'moving' || cur.movingBy !== process.pid) return false
+    delete s.stops[entry.id]
+    s.stops['handback:' + entry.id] = { state: 'handed-back', stopId: entry.id, why, at: Date.now(), by: process.pid }
+    return true
+  })
+  if (done === true) log('auto-continue: "' + entry.title + '" couldn\'t move to "' + entry.to + '" without a restart (' + why + ') and this window isn\'t sure of its tab; left to the window that shows it')
+  postState()
+}
+
+function earlyUnderWay(e, chatId, now) {
+  return !!e && e.chat === chatId && e.early === true && e.state === 'early' && !e.movedTo && now - (e.at || 0) < 30000
+}
+
+function handleStop(chat, stop, info, settings, now, planned) {
   const account = contextLib.accountOf(chat, accountCtx())
   const rows = snapshotRows()
-  const pinned = chatPin(chat)
+  const plan = planned || pinMovePlan(chat, stop, settings, now)
+  const pinned = plan.pinned
+  const moveTo = plan.to && plan.here ? plan.to : null
+  if (settings.mode === 'off' && !moveTo && !(pinned && settings.pinned === 'wait')) return
+  if (pinned && settings.pinned === 'off') return
   const old = !autoLib.isFresh(stop, now)
   const noticeReset = old ? autoLib.parseReset(stop.text, stop.at) : null
   const resetAt = noticeReset || autoLib.resetFor(stop, rows.find((r) => r.name === (pinned || account)))
   const entry = { id: stop.id, chat: chat.id, file: chat.file, name: info.name, title: chat.title, account: pinned || account,
-    kind: stop.kind, resetAt, pinned: !!pinned, stoppedAt: stop.at || null, old,
+    kind: stop.kind, model: stop.model || null, chatModel: chat.model || null, resetAt, pinned: !!pinned, stoppedAt: stop.at || null, old,
     stillRunning: !!pinned && pinnedTo(chat) !== pinned, permissionMode: stop.permissionMode || null, state: 'new' }
   if (!autoLib.claim(root(), entry)) return
-  const askedMode = old || settings.mode === 'ask'
+  const askedMode = old || (moveTo ? settings.pinned === 'ask' : settings.mode === 'ask')
   logAct({ kind: 'stop', chatId: chat.id, chat: chat.title, accountLabel: entry.account ? labelOf(entry.account) : undefined, limit: stop.kind, resetAt,
     lateMs: old && stop.at ? now - stop.at : undefined, asked: askedMode }, { key: 'stop:' + entry.id })
   log('auto-continue: "' + chat.title + '" stopped at its ' + LIMIT_WORDS[stop.kind] + (entry.account ? ' on "' + entry.account + '"' : '') +
     (old ? ' at ' + (stop.at ? new Date(stop.at).toISOString() : 'an unknown time') + ', too long ago to handle without asking' : ''))
   const canWait = !!resetAt && resetAt - Date.now() <= autoLib.MAX_WAIT_MS
-  const to = pinned ? null : autoLib.pickAccount(rows, { exclude: entry.account, kind: stop.kind, pick: settings.pick, order: settings.order })
-  if (old) { askAbout(entry, to, canWait && resetAt > Date.now(), { reset: !!resetAt && resetAt <= Date.now() }); return }
+  const switchRows = rows.filter((r) => !r.pinningOnly)
+  const models = pinned ? null : liveChatModels(stop.model || chat.model || null)
+  const own = stop.model || chat.model || null
+  const to = pinned ? null : autoLib.pickAccount(switchRows, { exclude: entry.account, kind: stop.kind, model: own, models, pick: settings.pick, order: settings.order, weekly: settings.weekly })
+  if (!pinned) {
+    const skipped = explainLib.skippedText(switchRows.filter((r) => r.name !== entry.account), { chosen: to, weekly: settings.weekly, labelOf })
+    log('auto-continue: ' + (to ? 'next is "' + to + '"' : 'no other account has room') + (skipped ? '. ' + skipped : ''))
+  }
+  if (old) { askAbout(entry, to, canWait && resetAt > Date.now(), { reset: !!resetAt && resetAt <= Date.now(), move: moveTo }); return }
+  if (moveTo) {
+    if (settings.pinned === 'ask') askAbout(entry, null, canWait, { move: moveTo })
+    else moveAndContinue(entry, moveTo)
+    return
+  }
   if (settings.mode === 'ask') { askAbout(entry, to, canWait); return }
   if (settings.mode === 'switch' && !pinned) {
     if (to) { switchAndContinue(entry, to); return }
-    const next = autoLib.nextAvailable(rows, { exclude: entry.account, stoppedAt: resetAt, kind: stop.kind, pick: settings.pick, order: settings.order })
+    const next = autoLib.nextAvailable(switchRows, { exclude: entry.account, stoppedAt: resetAt, kind: stop.kind, model: own, models, pick: settings.pick, order: settings.order, weekly: settings.weekly })
     if (next && next.at - Date.now() <= autoLib.MAX_WAIT_MS) {
       const other = next.name !== entry.account ? next.name : null
       autoLib.mark(root(), entry.id, { resetAt: next.at, to: other, noRoom: true })
@@ -868,6 +1477,7 @@ function askAbout(entry, to, canWait, opts) {
   const o = opts || {}
   autoLib.mark(root(), entry.id, { state: 'asked' })
   const SWITCH = to && !o.reset ? 'Switch to ' + labelOf(to) + ' and Continue' : null
+  const MOVE = o.move && !o.reset ? 'Move to ' + labelOf(o.move) + ' and Continue' : null
   const WAIT = canWait && !o.reset ? 'Continue at ' + clockText(entry.resetAt) : null
   const HERE = o.reset ? 'Continue Here' : null
   const on = entry.account ? ' on ' + labelOf(entry.account) : ''
@@ -878,9 +1488,12 @@ function askAbout(entry, to, canWait, opts) {
         : '. Switcher for Claude Code can continue it for you.')
     : '"' + entry.title + '" stopped at its ' + LIMIT_WORDS[entry.kind] + on + '. Switcher for Claude Code can continue it for you.') +
     (entry.pinned ? (entry.stillRunning ? ' It still runs on ' + labelOf(entry.account) + '\'s pinning login until it\'s reopened, so it stays on that account.'
-      : ' It\'s pinned to ' + labelOf(entry.account) + ', so it stays on that account.') : '')
-  notify('info', what, ...[HERE, SWITCH, WAIT, 'Settings'].filter(Boolean)).then((pick) => {
-    if (pick && pick === HERE) { autoLib.mark(root(), entry.id, { asked: true }); deliverNotice(entry.id, 'reset') }
+      : MOVE ? ' It\'s pinned to ' + labelOf(entry.account) + '. It can move to ' + labelOf(o.move) + ', which has a pinning login and room.'
+        : ' It\'s pinned to ' + labelOf(entry.account) + ', so it stays on that account.') : '')
+  notify('info', what, ...[HERE, MOVE, SWITCH, WAIT, 'Settings'].filter(Boolean)).then((pick) => {
+    if (pick && pick !== 'Settings' && entry.file && autoLib.promptSince(entry.file, entry.id, entry.stoppedAt)) { writtenPast(entry.id, { ...entry, state: 'asked' }); return }
+    if (pick && pick === HERE) { autoLib.mark(root(), entry.id, { asked: true }); deliverNotice(entry.id, 'reset', { from: 'asked' }) }
+    else if (pick && pick === MOVE) moveAndContinue({ ...entry, asked: true }, o.move)
     else if (pick && pick === SWITCH) switchAndContinue({ ...entry, asked: true }, to)
     else if (pick && pick === WAIT) waitForReset({ ...entry, asked: true }, 'It')
     else {
@@ -896,10 +1509,23 @@ function waitForReset(entry, subject) {
   logAct({ kind: 'wait', chatId: entry.chat, chat: entry.title, accountLabel: entry.account ? labelOf(entry.account) : undefined, resetAt: entry.resetAt,
     toLabel: entry.to ? labelOf(entry.to) : undefined, asked: !!entry.asked }, { key: 'wait:' + entry.id + ':' + entry.resetAt })
   postState()
-  notify('info', subject + ' will continue "' + entry.title + '" at ' + clockText(entry.resetAt) +
+  notify('info', subject + ' will continue "' + entry.title + '" ' + (explainLib.resetWhen(entry.resetAt) || 'when the limit resets') +
     (entry.to ? ' on ' + labelOf(entry.to) + ', the first account with room again.' : ', when the limit resets.'), 'Cancel').then((pick) => {
     if (pick === 'Cancel') cancelWait(entry)
   }, () => {})
+}
+
+function writtenPast(id, e) {
+  const mine = autoLib.updateState(root(), (s) => {
+    const cur = s.stops[id]
+    if (!cur || cur.state !== e.state) return false
+    s.stops[id] = { ...cur, state: 'moved' }
+    return true
+  })
+  if (mine !== true) return
+  logAct({ kind: 'waitend', chatId: e.chat, chat: e.title, how: 'moved', resetAt: e.resetAt }, { key: 'waitend:' + id + ':moved' })
+  log('auto-continue: "' + e.title + '" was carried on by hand since it stopped; its ' + (e.state === 'asked' ? 'question' : 'wait') + ' is over')
+  postState()
 }
 
 function dropWait(id, e) {
@@ -917,7 +1543,32 @@ function dropWait(id, e) {
     ', but auto-continue is set to Do nothing' + (carried ? ' (and it has carried on since)' : '') + '; not continued')
   if (carried) return
   notify('info', 'Switcher for Claude Code didn\'t continue "' + e.title + '" when its limit reset, because auto-continue is set to Do nothing.',
-    'Continue Now').then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
+    'Continue Now', 'Settings').then((p) => {
+    if (p === 'Continue Now') openChat(e.chat, 'continue')
+    else if (p === 'Settings') openAccounts()
+  }, () => {})
+}
+
+function switchTarget(rows, e, settings) {
+  const can = (n) => !!n && profilesLib.exists(root(), n) && !profilesLib.pinningOnly(root(), n)
+  if (can(e.to)) return e.to
+  const picked = autoLib.pickAccount(rows.filter((r) => !r.pinningOnly && can(r.name)),
+    { exclude: e.account, kind: e.kind, model: e.model || e.chatModel || null, models: liveChatModels(e.model || e.chatModel || null), pick: settings.pick, order: settings.order, weekly: settings.weekly })
+  return picked || (can(e.account) ? e.account : null)
+}
+
+function noSwitchTarget(id, e) {
+  const mine = autoLib.updateState(root(), (s) => {
+    const cur = s.stops[id]
+    if (!cur || cur.state !== 'waiting' || cur.resetAt !== e.resetAt) return false
+    s.stops[id] = { ...cur, state: 'failed' }
+    return true
+  })
+  if (!mine) return
+  log('auto-continue: "' + e.title + '" was due to switch to "' + e.to + '", which can\'t be switched to any more, and no other account can take it')
+  postState()
+  notify('warn', 'Couldn\'t continue "' + e.title + '" automatically: no account it can switch to has room.', 'Continue Now')
+    .then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
 }
 
 function cancelWait(entry) {
@@ -939,11 +1590,23 @@ function cancelWait(entry) {
   }, () => {})
 }
 
+let followAfterSwitch = null
+const FOLLOW_WAIT_MS = 30 * 1000
+async function followAfterSwitchDone() {
+  const p = followAfterSwitch
+  if (!p) return true
+  let timer = null
+  const done = await Promise.race([p.then(() => true, () => true), new Promise((r) => { timer = setTimeout(() => r(false), FOLLOW_WAIT_MS) })])
+  clearTimeout(timer)
+  return done
+}
+
 async function switchAndContinue(entry, to) {
   const mine = autoLib.updateState(root(), (s) => {
     const cur = s.stops[entry.id]
     if (!cur || !['new', 'asked', 'waiting'].includes(cur.state)) return false
-    s.stops[entry.id] = entry.asked ? { ...cur, state: 'switching', to, asked: true } : { ...cur, state: 'switching', to }
+    const step = { stepAt: Date.now(), stepBy: process.pid }
+    s.stops[entry.id] = entry.asked ? { ...cur, state: 'switching', to, asked: true, ...step } : { ...cur, state: 'switching', to, ...step }
     return true
   })
   if (!mine) return
@@ -952,77 +1615,372 @@ async function switchAndContinue(entry, to) {
     logAct({ kind: 'waitend', chatId: entry.chat, chat: entry.title, how: 'moved', resetAt: entry.resetAt }, { key: 'waitend:' + entry.id + ':moved' })
     postState()
     log('auto-continue: "' + entry.title + '" carried on before the switch to "' + to + '"; not switched')
-    notify('info', '"' + entry.title + '" has carried on since it stopped, so Switcher for Claude Code didn\'t switch to ' + labelOf(to) + '.')
     return
   }
   const facts = { chat: entry.title, limit: entry.kind, resetAt: entry.resetAt, toUsed: usedPercent(to), pick: store.getAutoContinue(root()).pick,
     waited: !!entry.noRoom, asked: !!entry.asked }
-  try { await switchTo(to, { quiet: true, by: 'autocontinue', activity: facts }) } catch (e) { log('auto-continue switch: ' + (e && e.message)) }
+  let res = null
+  try { res = await switchTo(to, { quiet: true, failQuietly: true, by: 'autocontinue', activity: facts }) } catch (e) {
+    log('auto-continue switch: ' + (e && e.message))
+    res = { ok: false, why: explainLib.plainError(e) }
+  }
   if (profilesLib.activeProfile(root()) !== to) {
     autoLib.mark(root(), entry.id, { state: 'failed' })
-    notify('warn', "Couldn't switch to \"" + labelOf(to) + '", so "' + entry.title + "\" wasn't continued.")
+    const why = (res && res.why) || null
+    log('auto-continue: "' + entry.title + '" not continued: the switch to "' + to + '" failed' + (why ? ': ' + why : ''))
+    notify('warn', explainLib.autoSwitchFailText('continue', labelOf(to), why, { chat: entry.title }), 'Try again').then((p) => {
+      if (p !== 'Try again') return
+      const own = entry.model || entry.chatModel || null
+      const re = repickAtClick(to, { exclude: entry.account, kind: entry.kind, model: own, models: liveChatModels(own) })
+      if (!re.to) { notify('info', 'No account has room for "' + entry.title + '" now, so it wasn\'t continued.' + (re.skipped ? ' ' + re.skipped + '.' : '')); return }
+      if (re.changed) log('auto-continue: "' + to + '" can\'t take "' + entry.title + '" now; trying "' + re.to + '" instead')
+      const again = autoLib.updateState(root(), (st) => {
+        const cur = st.stops[entry.id]
+        if (!cur || cur.state !== 'failed') return false
+        st.stops[entry.id] = { ...cur, state: 'asked', asked: true }
+        return true
+      })
+      if (again) switchAndContinue({ ...entry, asked: true }, re.to)
+    }, () => {})
     return
   }
   notify('info', 'Switched to ' + labelOf(to) + ' to continue "' + entry.title + '", which stopped at its ' +
     (LIMIT_WORDS[entry.kind] || 'usage limit') + (entry.stoppedAt ? ' at ' + clockText(entry.stoppedAt) : '') + '.')
+  if (!(await followAfterSwitchDone())) log('auto-continue: the chats that aren\'t pinned were still moving to "' + to + '" after ' + (FOLLOW_WAIT_MS / 1000) + ' s')
+  if (!(await chatMovedTo(entry, to))) {
+    if (!autoLib.mark(root(), entry.id, { state: 'failed' })) return
+    log('auto-continue: "' + entry.title + '" not continued: its login folder hasn\'t moved to "' + to + '" yet (the move answered busy, not ready or failed)')
+    logAct({ kind: 'continue', chatId: entry.chat, chat: entry.title, how: 'switched', accountLabel: labelOf(to), stoppedAt: entry.stoppedAt || undefined,
+      asked: !!entry.asked, outcome: 'failed' }, { key: 'continue:' + entry.id + ':failed:' + Date.now() })
+    postState()
+    notify('warn', 'Couldn\'t continue "' + entry.title + '" automatically: it hasn\'t moved to ' + labelOf(to) + ' yet.', 'Continue Now')
+      .then((p) => { if (p) openChat(entry.chat, 'continue') }, () => {})
+    return
+  }
   await new Promise((r) => setTimeout(r, 2000))
-  await deliverNotice(entry.id, 'switched')
+  await deliverNotice(entry.id, 'switched', { from: 'switching' })
+}
+
+let moveRetry = { totalMs: 60 * 1000, gapMs: 5000 }
+
+async function chatMovedTo(entry, to) {
+  const until = Date.now() + moveRetry.totalMs
+  for (;;) {
+    const away = pocketsOfChat(entry.chat).filter((x) => x.account !== to)
+    if (!away.length) return true
+    if (away.some((x) => !x.follow) || Date.now() >= until) return false
+    await new Promise((r) => setTimeout(r, moveRetry.gapMs))
+    if (profilesLib.activeProfile(root()) !== to) return false
+    await followLiveNow(null, false)
+  }
+}
+
+let pinMoveWaitMs = 60 * 1000
+
+async function moveAndContinue(entry, to) {
+  const by = { movingBy: process.pid, movingAt: Date.now() }
+  const mine = autoLib.updateState(root(), (s) => {
+    const cur = s.stops[entry.id]
+    if (!cur || !['new', 'asked', 'waiting'].includes(cur.state)) return false
+    s.stops[entry.id] = entry.asked ? { ...cur, state: 'moving', to, asked: true, ...by } : { ...cur, state: 'moving', to, ...by }
+    return true
+  })
+  if (!mine) return
+  movesHere.add(entry.id)
+  try { await moveSteps(entry, to) } finally { movesHere.delete(entry.id) }
+}
+
+const movesHere = new Set()
+const MOVE_CUT_OFF_MS = 2 * 60 * 1000
+
+function moveWasCutOff(id, e, now) {
+  if (e.state !== 'moving' || movesHere.has(id)) return false
+  const pid = Number(e.movingBy || e.by)
+  const gone = Number.isInteger(pid) && pid > 0 && pid !== process.pid && !fsx.pidAlive(pid)
+  return gone || now - (e.movingAt || e.at || 0) > MOVE_CUT_OFF_MS
+}
+
+function moveCutOff(id, e) {
+  const mine = autoLib.updateState(root(), (s) => {
+    const cur = s.stops[id]
+    if (!cur || cur.state !== 'moving' || cur.movingAt !== e.movingAt || cur.movingBy !== e.movingBy) return false
+    s.stops[id] = { ...cur, state: 'failed' }
+    return true
+  })
+  if (!mine) return
+  log('auto-continue: the move of "' + e.title + '" to "' + e.to + '" was cut off (its window closed or it took too long); not continued')
+  logAct({ kind: 'continue', chatId: e.chat, chat: e.title, how: 'switched', accountLabel: e.to ? labelOf(e.to) : undefined,
+    stoppedAt: e.stoppedAt || undefined, asked: !!e.asked, outcome: 'failed' }, { key: 'continue:' + id + ':failed:cutoff' })
+  postState()
+  notify('warn', 'Couldn\'t continue "' + e.title + '" automatically: its move to ' + labelOf(e.to) + ' didn\'t finish.', 'Continue Now')
+    .then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
+}
+
+async function moveSteps(entry, to) {
+  const chat = '"' + entry.title + '"'
+  const from = entry.account
+  const carriedOn = () => {
+    autoLib.mark(root(), entry.id, { state: 'moved' })
+    logAct({ kind: 'waitend', chatId: entry.chat, chat: entry.title, how: 'moved', resetAt: entry.resetAt }, { key: 'waitend:' + entry.id + ':moved' })
+    postState()
+    log('auto-continue: "' + entry.title + '" carried on before its move to "' + to + '"; not moved')
+  }
+  if (entry.file && !autoLib.limitStop(entry.file)) { carriedOn(); return }
+  const fail = (why) => {
+    autoLib.mark(root(), entry.id, { state: 'failed' })
+    log('auto-continue: not moving "' + entry.title + '" to "' + to + '": ' + why)
+    postState()
+  }
+  const chatNow = (contextCache.chats || []).find((c) => c.id === entry.chat)
+  const pinnedNow = chatNow ? pinnedTo(chatNow) : ((chatPins.read(root()).find((p) => p.id === entry.chat) || {}).name || null)
+  if (pinnedNow !== from) {
+    fail('no longer pinned to "' + from + '"')
+    return
+  }
+  const title = liveTitle(entry.chat, entry.title)
+  const room = autoLib.hasPinRoom(snapshotRows().find((r) => r.name === to), entry.kind, entry.model || entry.chatModel)
+  const seat = pinningWorks(to) && room && !handedBack(autoLib.readState(root()).stops, entry.id) ? seatOf(entry.chat) : null
+  if (seat) {
+    const goOn = () => keepMoving(entry.id) && !!(entry.file ? autoLib.limitStop(entry.file) : true)
+    const turned = await turnSeatRetrying(entry.chat, to, seat, goOn, LIMIT_WORDS[entry.kind] || 'limit')
+    if (turned.ok) { await movedLiveAtLimit(entry, to, title); return }
+    if (turned.reason === 'given-up') {
+      if (!stillMoving(entry.id)) return
+      carriedOn()
+      return
+    }
+    log('auto-continue: "' + entry.title + '" couldn\'t move to "' + to + '" without a restart (' + turned.reason +
+      (turned.detail ? ': ' + turned.detail : '') + '); moving it by reopening it instead')
+    if (phoneReopenable(entry.chat, title) !== 'ok') { handBack({ ...entry, to }, turned.reason); return }
+  }
+  if (!pinningWorks(to) || !room || phoneReopenable(entry.chat, title) !== 'ok') {
+    fail(!pinningWorks(to) ? 'no working pinning login' : !room ? 'no room' : 'not sure of its tab here')
+    notify('warn', 'Couldn\'t move ' + chat + ' to ' + labelOf(to) + ', so it wasn\'t continued.', 'Open Chat')
+      .then((p) => { if (p) openChat(entry.chat, 'continue') }, () => {})
+    return
+  }
+  const r = await applyChatPin(entry.chat, to, title, { reopen: true, safe: true, quiet: true })
+  if (!r.ok) {
+    fail('the pin couldn\'t be written')
+    notify('warn', 'Couldn\'t move ' + chat + ' to ' + labelOf(to) + ', so it wasn\'t continued.', 'Open Chat')
+      .then((p) => { if (p) openChat(entry.chat, 'continue') }, () => {})
+    return
+  }
+  autoLib.mark(root(), entry.id, { movedTo: to })
+  logAct({ kind: 'pinmove', chatId: entry.chat, chat: entry.title, from, fromLabel: labelOf(from), to, toLabel: labelOf(to),
+    limit: entry.kind, resetAt: entry.resetAt || undefined, asked: !!entry.asked }, { key: 'pinmove:' + entry.id })
+  log('auto-continue: moved "' + entry.title + '" from "' + from + '" to "' + to + '" (' + entry.kind + ' limit), ' + r.state)
+  if (r.state !== 'reopened') {
+    fail('pinned, but not reopened (' + r.state + ')')
+    notify('info', pinUnsureText(chat, labelOf(to)))
+    return
+  }
+  const otherOrg = !!orgOf(from) && !!orgOf(to) && orgOf(from) !== orgOf(to)
+  notify('info', 'Moved ' + chat + ' from ' + labelOf(from) + ' to ' + labelOf(to) + ', because it stopped at its ' +
+    (LIMIT_WORDS[entry.kind] || 'usage limit') + '. It runs on ' + labelOf(to) + '\'s pinning login from now on' +
+    (otherOrg ? ', in another organization, so the whole chat is read again' : '') + '.')
+  if (!(await runsAgainOn(entry.chat, to))) {
+    if (!stillMoving(entry.id)) return
+    autoLib.mark(root(), entry.id, { state: 'failed' })
+    logAct({ kind: 'continue', chatId: entry.chat, chat: entry.title, how: 'switched', accountLabel: labelOf(to),
+      stoppedAt: entry.stoppedAt || undefined, asked: !!entry.asked, outcome: 'failed' }, { key: 'continue:' + entry.id + ':failed:' + Date.now() })
+    postState()
+    log('auto-continue: "' + entry.title + '" didn\'t start again on "' + to + '"\'s pinning login; no notice sent')
+    notify('warn', 'Couldn\'t continue ' + chat + ' automatically: it didn\'t start again on ' + labelOf(to) + '\'s pinning login.', 'Continue Now')
+      .then((p) => { if (p) openChat(entry.chat, 'continue') }, () => {})
+    return
+  }
+  await deliverNotice(entry.id, 'switched', { from: 'moving' })
+}
+
+async function movedLiveAtLimit(entry, to, title) {
+  const from = entry.account
+  const chat = '"' + entry.title + '"'
+  const r = await applyChatPin(entry.chat, to, title, { reopen: false, quiet: true })
+  if (!r.ok) {
+    log('auto-continue: "' + entry.title + '" runs on "' + to + '" now, but its pin couldn\'t be written; it stays pinned to "' + from + '"')
+    pinNotSaved(entry.title, to)
+  }
+  autoLib.mark(root(), entry.id, { movedTo: to, live: true })
+  logAct({ kind: 'pinmove', chatId: entry.chat, chat: entry.title, from, fromLabel: labelOf(from), to, toLabel: labelOf(to),
+    limit: entry.kind, resetAt: entry.resetAt || undefined, asked: !!entry.asked, live: true }, { key: 'pinmove:' + entry.id })
+  log('auto-continue: moved "' + entry.title + '" from "' + from + '" to "' + to + '" (' + entry.kind + ' limit) without a restart')
+  const otherOrg = !!orgOf(from) && !!orgOf(to) && orgOf(from) !== orgOf(to)
+  notify('info', 'Moved ' + chat + ' from ' + labelOf(from) + ' to ' + labelOf(to) + ', because it stopped at its ' +
+    (LIMIT_WORDS[entry.kind] || 'usage limit') + '. It carried on without restarting' +
+    (otherOrg ? ', in another organization, so the whole chat is read again' : '') + '.')
+  await deliverNotice(entry.id, 'switched', { from: 'moving' })
+}
+
+function pinNotSaved(title, to) {
+  notify('warn', 'Moved "' + title + '" to ' + labelOf(to) + ', but couldn\'t save that it is pinned there now. Pin it to ' +
+    labelOf(to) + ' again on the Accounts page.')
+}
+
+function keepMoving(id) {
+  return autoLib.updateState(root(), (s) => {
+    const cur = s.stops[id]
+    if (!cur || cur.state !== 'moving' || cur.movingBy !== process.pid) return false
+    cur.movingAt = Date.now()
+    return true
+  }) === true
+}
+
+function stillMoving(id) {
+  const cur = autoLib.readState(root()).stops[id]
+  return !!cur && cur.state === 'moving' && cur.movingBy === process.pid
+}
+
+async function runsAgainOn(id, name) {
+  const until = Date.now() + pinMoveWaitMs
+  for (;;) {
+    const info = runningOn().get(id) === name ? contextLib.sessionInfo(id) : null
+    if (info && info.status === 'idle' && info.inbox && info.name) return true
+    if (Date.now() >= until) return false
+    await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, pinMoveWaitMs / 20))))
+  }
 }
 
 async function deliverNotice(id, how, opts) {
   const o = opts || {}
   const e = autoLib.readState(root()).stops[id]
-  if (!e) return
-  if (!o.again) {
+  if (!e || !o.from || e.state !== o.from || !['new', 'asked', 'waiting', 'switching', 'moving', 'trust'].includes(e.state)) return
+  const markFrom = (patch) => autoLib.updateState(root(), (s) => {
+    if (!s.stops[id] || s.stops[id].state !== o.from) return false
+    s.stops[id] = { ...s.stops[id], ...patch }
+    return true
+  }) === true
+  if (o.again) {
+    const now = contextLib.sessionInfo(e.chat)
+    if (now && now.status === 'busy') return
+    if (autoLib.workedSince(e.file, e.trustAt || 0)) {
+      if (!markFrom({ state: 'moved' })) return
+      logAct({ kind: 'waitend', chatId: e.chat, chat: e.title, how: 'moved', resetAt: e.resetAt }, { key: 'waitend:' + id + ':moved' })
+      log('auto-continue: "' + e.title + '" went back to work after the trust prompt; no notice sent again')
+      postState()
+      return
+    }
+  } else {
     const stop = autoLib.limitStop(e.file)
-    if (!stop) {
-      autoLib.mark(root(), id, { state: 'moved' })
+    if (!stop || (stop.id !== id && autoLib.promptSince(e.file, id, e.stoppedAt))) {
+      if (!markFrom({ state: 'moved' })) return
       logAct({ kind: 'waitend', chatId: e.chat, chat: e.title, how: 'moved', resetAt: e.resetAt }, { key: 'waitend:' + id + ':moved' })
       postState()
       return
     }
   }
-  const whose = how === 'reset' && e.account && (e.pinned || !e.to) ? e.account : profilesLib.activeProfile(root())
+  const whose = e.movedTo ? e.movedTo : how === 'reset' && e.account && (e.pinned || !e.to) ? e.account : profilesLib.activeProfile(root())
   const logContinue = (outcome, key) => logAct({ kind: 'continue', chatId: e.chat, chat: e.title, how, accountLabel: labelOf(whose),
     stoppedAt: e.stoppedAt || undefined, asked: !!(e.asked || o.asked), outcome }, { key })
   const info = contextLib.sessionInfo(e.chat)
   if (!info || !info.inbox || !info.name) {
-    autoLib.mark(root(), id, { state: 'closed' })
+    if (!markFrom({ state: 'closed' })) return
     logContinue('closed', 'continue:' + id + ':closed')
     postState()
     notify('info', '"' + e.title + '" was closed, so it couldn\'t be continued.', 'Open Chat')
       .then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
     return
   }
-  const from = e.state
-  if (!autoLib.updateState(root(), (s) => {
-    if (!s.stops[id] || s.stops[id].state !== from) return false
-    s.stops[id].state = 'sending'
+  if (!markFrom({ state: 'sending', stepAt: Date.now(), stepBy: process.pid })) return
+  const finish = (patch) => autoLib.updateState(root(), (s) => {
+    const cur = s.stops[id]
+    if (!cur || cur.state !== 'sending' || cur.stepBy !== process.pid) return false
+    s.stops[id] = { ...cur, ...patch }
     return true
-  })) return
+  })
   if (!autoLib.canReceive(e.permissionMode)) {
-    autoLib.mark(root(), id, { state: 'manual' })
+    if (finish({ state: 'manual' }) !== true) return
     logContinue('manual', 'continue:' + id + ':manual:' + Date.now())
     postState()
     notify('info', (how === 'switched' ? '' : 'The limit has reset. ') + '"' + e.title + '" skips permission prompts, so it only takes "continue" from you.', 'Open Chat')
       .then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
     return
   }
-  const res = await (handoffRun || autoLib.send)(info.name, autoLib.noticeFor({ kind: e.kind }, how))
+  const sender = senderFor(whose)
+  let res
+  try {
+    res = await (handoffRun || autoLib.send)(info.name, autoLib.noticeFor({ kind: e.kind }, how), sender ? { configDir: sender.dir, account: whose } : {})
+  } finally { if (sender) sender.done() }
+  const sentAt = Date.now()
+  const logKey = 'continue:' + id + ':' + how + ':' + sentAt
+  let done = null
+  for (let i = 0; i < FINISH_TRIES; i++) {
+    done = finish(res && res.ok ? { state: 'sent', sentAt, name: info.name, logKey } : { state: 'failed' })
+    if (done !== null) break
+    await new Promise((r) => setTimeout(r, FINISH_RETRY_MS))
+  }
+  if (done !== true) {
+    log('auto-continue: the notice to "' + e.title + '" ended after its send was let go' + (res && res.ok ? ' (it was sent)' : ''))
+    return
+  }
   if (res && res.ok) {
-    const sentAt = Date.now()
-    const logKey = 'continue:' + id + ':' + how + ':' + sentAt
-    autoLib.mark(root(), id, { state: 'sent', sentAt, name: info.name, logKey })
     logContinue('sent', logKey)
-    log('auto-continue: sent "' + e.title + '" its notice (' + how + ')')
+    log('auto-continue: sent "' + e.title + '" its notice (' + how + ')' + (sender ? ' as "' + whose + '"' : ''))
   } else {
-    autoLib.mark(root(), id, { state: 'failed' })
     logContinue('failed', 'continue:' + id + ':failed:' + Date.now())
     log('auto-continue: sending failed: ' + (res && res.reason))
     notify('warn', "Couldn't continue \"" + e.title + '" automatically: ' + ((res && res.reason) || 'the notice wasn\'t sent') + '.',
       'Continue Now').then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
   }
   postState()
+}
+
+function senderFor(name) {
+  if (!name || name === profilesLib.activeProfile(root()) || !passReady(name)) return null
+  try {
+    const j = fsx.readJsonLoose(path.join(root(), 'pinning', '.passes', name + '.json'), null)
+    const oauth = j && (j.claudeAiOauth || j)
+    const meta = profilesLib.readMeta(root(), name)
+    const dir = autoLib.senderFolder(root(), name, oauth, { accountUuid: meta.accountUuid || undefined, emailAddress: meta.email || undefined })
+    return { dir, done: () => { if (!kickoffLib.destroy(dir)) log('auto-continue: a sender folder is left for the next clean-up') } }
+  } catch (err) {
+    log('auto-continue: couldn\'t send as "' + name + '" (' + (err && err.message) + '); sending as the live account')
+    return null
+  }
+}
+
+const STEP_CUT_OFF_MS = 3 * 60 * 1000
+const FINISH_TRIES = 8
+const FINISH_RETRY_MS = 1500
+
+function stepCutOff(e, now) {
+  if (!e || !['new', 'sending', 'switching'].includes(e.state)) return false
+  const pid = Number(e.stepBy || e.by)
+  const gone = Number.isInteger(pid) && pid > 0 && pid !== process.pid && !fsx.pidAlive(pid)
+  if (gone) return true
+  if (e.state === 'new' || e.stepAt) return now - (e.stepAt || e.at || 0) > STEP_CUT_OFF_MS
+  const k = e.chat + '|' + e.state + '|' + (e.at || 0) + '|' + (e.by || '')
+  if (!legacyStepSeen.has(k)) {
+    if (legacyStepSeen.size > 200) legacyStepSeen.clear()
+    legacyStepSeen.set(k, now)
+  }
+  return now - legacyStepSeen.get(k) > LEGACY_STEP_CUT_OFF_MS
+}
+const legacyStepSeen = new Map()
+const LEGACY_STEP_CUT_OFF_MS = 30 * 60 * 1000
+
+function stepCutOffDone(id, e) {
+  const mine = autoLib.updateState(root(), (s) => {
+    const cur = s.stops[id]
+    if (!cur || cur.state !== e.state || (cur.stepAt || 0) !== (e.stepAt || 0) || !stepCutOff(cur, Date.now())) return false
+    s.stops[id] = { ...cur, state: 'failed' }
+    return true
+  })
+  if (mine !== true) return
+  log('auto-continue: continuing "' + e.title + '" was cut off at "' + e.state + '" (its window closed or it took too long)')
+  postState()
+  if (e.state === 'new') return
+  logAct({ kind: 'continue', chatId: e.chat, chat: e.title, how: e.state === 'switching' ? 'switched' : 'reset', accountLabel: e.to ? labelOf(e.to) : undefined,
+    stoppedAt: e.stoppedAt || undefined, asked: !!e.asked, outcome: 'failed' }, { key: 'continue:' + id + ':failed:cutoff' })
+  notify('warn', 'Couldn\'t continue "' + e.title + '" automatically: it was cut off part way.', 'Continue Now')
+    .then((p) => { if (p) openChat(e.chat, 'continue') }, () => {})
+}
+
+function stopHolds(e, chatId, now) {
+  if (!e || typeof e !== 'object' || e.chat !== chatId || !ACTIVE_STOP.includes(e.state) || now - (e.at || 0) >= autoLib.MAX_WAIT_MS) return false
+  if (stepCutOff(e, now)) return false
+  if (['new', 'asked', 'waiting', 'trust'].includes(e.state) && e.file && e.id && autoLib.promptSince(e.file, e.id, e.stoppedAt)) return false
+  return true
 }
 
 function followUp(id, e) {
@@ -1064,10 +2022,18 @@ async function keepAliveTick() {
   const rows = snapshotRows()
   for (const name of names) {
     const row = rows.find((r) => r.name === name)
-    if (!row || row.needsLogin || !row.session || keepAliveBusy.has(name) || startingSessions.has(name)) continue
+    if (!row || row.needsLogin || row.pinningOnly || row.noAccess || !row.session || keepAliveBusy.has(name) || startingSessions.has(name)) continue
+    const paused = keepAlivePaused(name)
+    if (paused) {
+      const why = autoLib.keepAliveLifts(paused, row, Date.now())
+      if (!why) continue
+      autoLib.updateState(root(), (s) => { delete s.keepAlive['paused:' + name]; delete s.keepAlive['fails:' + name] })
+      log('keep alive for "' + name + '" resumed: ' + why)
+    }
     if (sessionRunning(row.session) || (row.weekly && !row.weekly.resetSince && row.weekly.percent >= 100)) continue
     const due = autoLib.updateState(root(), (s) => {
       if (Date.now() - (s.keepAlive[name] || 0) < 10 * 60e3) return false
+      if ((s.keepAlive['reading:' + name] || 0) >= (row.fetchedAtMs || 0) && row.fetchedAtMs) return false
       s.keepAlive[name] = Date.now()
       return true
     })
@@ -1079,13 +2045,16 @@ async function keepAliveTick() {
         ? await kickoffLib.runLive(keepAliveRun || undefined)
         : await kickoffLib.startSession(root(), name, { renew: trackerLib.renew, run: kickoffRun || undefined })
       log('keep alive: ' + (res && res.ok ? 'started the next 5-hour session for "' + name + '"' : '"' + name + '" failed: ' + (res && res.reason)))
+      keepAliveOutcome(name, !!(res && res.ok), res && res.reason)
       logAct({ kind: 'keepalive', accountLabel: labelOf(name), ok: !!(res && res.ok) }, { key: 'keepalive:' + name + ':' + Date.now() })
       if (res && res.ok) {
+        autoLib.updateState(root(), (s) => { s.keepAlive['reading:' + name] = row.fetchedAtMs || 0 })
         if (live) await refreshLiveQuietly()
         else { try { await trackerLib.poll(root(), name, { force: true }) } catch (e) { log('usage after keep alive: ' + (e && e.message)) } }
       }
     } catch (e) {
       log('keep alive "' + name + '": ' + (e && e.message))
+      keepAliveOutcome(name, false, e && e.message)
       logAct({ kind: 'keepalive', accountLabel: labelOf(name), ok: false }, { key: 'keepalive:' + name + ':' + Date.now() })
     } finally {
       keepAliveBusy.delete(name)
@@ -1094,8 +2063,58 @@ async function keepAliveTick() {
   }
 }
 
+function setKeepAliveFor(name, on) {
+  if (!editionLib.hasFeature(edition, 'keepAlive') || typeof name !== 'string' || !profilesLib.exists(root(), name)) return
+  store.setKeepAlive(root(), name, on)
+  autoLib.updateState(root(), (s) => { delete s.keepAlive['paused:' + name]; delete s.keepAlive['fails:' + name] })
+}
+
+function changeGroup(op, group, name) {
+  if ((op === 'add' || op === 'remove') && (typeof name !== 'string' || !profilesLib.exists(root(), name))) return
+  try {
+    if (op === 'delete') for (const n of store.groupedNames(root())) if (!profilesLib.exists(root(), n)) store.dropFromGroups(root(), n)
+    if (!store.changeGroups(root(), op, group, name) && op === 'delete') notify('info', 'The group still has accounts in it. Remove them first.')
+  } catch (e) { notify('warn', explainLib.plainError(e)) }
+}
+
+function keepAlivePaused(name, ka) {
+  const p = (ka || autoLib.readState(root()).keepAlive)['paused:' + name]
+  return p && typeof p === 'object' && Number.isFinite(p.since) ? { reason: String(p.reason || '').slice(0, 200), since: p.since, reading: p.reading === true } : null
+}
+
+function keepAliveOutcome(name, ok, reason) {
+  const denied = !ok && /\b40[13]\b|forbidden|unauthori[sz]ed|lost access|no access|subscription/i.test(String(reason || ''))
+  if (denied) { try { readingsLib.record(root(), name, { ok: false, status: 403, reason }) } catch {  } }
+  let reading = denied
+  if (!ok && !reading) { try { reading = !!readingsLib.readAll(root())[name] } catch {  } }
+  let pausedNow = null
+  autoLib.updateState(root(), (s) => {
+    if (ok) { delete s.keepAlive['fails:' + name]; delete s.keepAlive['paused:' + name]; return }
+    const n = (Number(s.keepAlive['fails:' + name]) || 0) + 1
+    s.keepAlive['fails:' + name] = n
+    if (n >= 2 && !s.keepAlive['paused:' + name]) {
+      pausedNow = { reason: denied ? explainLib.readFailText('forbidden') : explainLib.plainError(reason || ''), since: Date.now(), reading }
+      s.keepAlive['paused:' + name] = pausedNow
+    }
+  })
+  if (pausedNow) {
+    log('keep alive for "' + name + '" paused after 2 failures in a row: ' + (reason || 'no reason given'))
+    sendCardNote(name, 'Keep alive paused after 2 failures: ' + pausedNow.reason + (reading
+      ? ' It resumes when you turn it on again or when a reading works.'
+      : ' It resumes when you turn it on again, or after you next use this account.'), 'fail')
+  }
+}
+
+function keepAliveOf(name, row, ka) {
+  const st = ka || autoLib.readState(root()).keepAlive
+  const on = store.getKeepAlive(root(), name)
+  const lastAt = Number.isFinite(st[name]) ? st[name] : null
+  const resets = row && row.session && row.session.resetsAt && sessionRunning(row.session) ? Date.parse(row.session.resetsAt) : NaN
+  return { on, paused: on ? keepAlivePaused(name, st) : null, lastAt, nextAt: on && Number.isFinite(resets) ? resets : null }
+}
+
 const LIVE_EVERY_MS = 2 * 60 * 1000
-const LIVE_MIXED_EVERY_MS = 5 * 60 * 1000
+const LIVE_MIXED_EVERY_MS = 2 * 60 * 1000
 let liveUsageRun = null
 let livePolling = false
 async function pollLiveUsage() {
@@ -1110,26 +2129,33 @@ async function pollLiveUsage() {
       const newest = Math.max((ours && ours.fetchedAtMs) || 0, (claudes && claudes.fetchedAtMs) || 0)
       return Date.now() - newest < (mixed ? LIVE_MIXED_EVERY_MS : LIVE_EVERY_MS) - 5000
     }
-    if (usageLib.pausedUntil(root(), key) > Date.now() || fresh()) return
+    if (usageLib.pausedUntil(root(), key) > Date.now()) return
+    if (fresh()) { liveFailClearedByClaude(); return }
     const release = locksLib.tryAcquire(root(), 'live-usage', 30000)
     if (!release) return
     try {
       if (fresh()) return
       const res = await (liveUsageRun || liveLib.fetchUsage)(null)
-      if (res && res.ok) usageLib.writeLiveCache(root(), null, res.utilization, res.loginExpiresAt)
+      if (usageLib.accountKey(null) !== key) log('live usage (every 2 minutes): the account changed during the reading; not kept')
+      else recordLiveReading(res)
+      if (usageLib.accountKey(null) !== key) {  } else if (res && res.ok) usageLib.writeCacheForKey(root(), key, res.utilization, Date.now(), res.loginExpiresAt)
       else if (res && res.rateLimited) usageLib.pauseUntil(root(), key, Date.now() + (res.retryAfterMs || DEFAULT_USAGE_PAUSE_MS))
-      else log('live usage (every minute): ' + (res && res.reason))
+      else log('live usage (every 2 minutes): ' + (res && res.reason))
     } finally { release() }
     updateUsageBar()
     postState()
   } catch (e) {
-    log('live usage (every minute) failed: ' + (e && e.message))
+    log('live usage (every 2 minutes) failed: ' + (e && e.message))
   } finally {
     livePolling = false
   }
 }
 
 let earlyBusy = false
+let staleEarlyLogged = null
+
+let timedRoundsOn = true
+const timed = (fn) => (...args) => { if (timedRoundsOn) return fn(...args) }
 function earlySwitchCheck() {
   if (!autoContinueOn() || earlyBusy) return
   const st = store.getAutoContinue(root())
@@ -1138,23 +2164,43 @@ function earlySwitchCheck() {
   if (!live) return
   const rows = snapshotRows()
   const row = rows.find((r) => r.name === live)
-  const why = autoLib.earlyTrigger(row, st.early)
-  if (!why) return
-  const lim = why === 'weekly' ? row.weekly : row.session
-  const to = autoLib.pickEarly(rows, { exclude: live, kind: why, pick: st.pick, order: st.order, early: st.early })
-  if (!to) return
-  const windowKey = live + '@' + ((lim && lim.resetsAt) || 'unknown')
+  const models = liveChatModels()
+  const share = autoLib.earlyHit(row, st.early, st.weekly, models)
+  const hit = share || autoLib.paceHit(row, { horizonMs: LIVE_EVERY_MS + PACE_SLACK_MS, weekly: st.weekly, models })
+  if (!hit) {
+    const old = row && row.stale ? explainLib.staleEarlyText(labelOf(live), row, st, models) : null
+    const key = old ? live + '@' + row.fetchedAtMs : null
+    if (old && key !== staleEarlyLogged) { staleEarlyLogged = key; log('early switch: ' + old) }
+    return
+  }
+  const why = hit.why
+  const lim = hit.lim
+  const to = autoLib.pickEarly(rows.filter((r) => !r.pinningOnly), { exclude: live, kind: why, pick: st.pick, order: st.order, early: st.early, weekly: st.weekly, models })
+  const what = share ? labelOf(live) + ' reached ' + Math.round(lim.percent) + '% of its ' + limitWords(why, lim)
+    : paceWhat(live, lim, why)
+  const others = rows.filter((r) => r.name !== live && !r.pinningOnly)
+  const strict = { weekly: st.weekly, early: st.early, models }
+  const skipped = explainLib.skippedText(others, { ...strict, chosen: to, labelOf })
+  if (!to) {
+    const block = explainLib.blockingLimit(others, strict)
+    const blocking = explainLib.blockingShort(others, strict)
+    if (models.length) noRoomOnce('early:' + autoLib.earlyKey(live, why, lim), live, what, lim, false, { why, rows, st, skipped, block, blocking })
+    return
+  }
+  const windowKey = autoLib.earlyKey(live, why, lim)
   const mine = autoLib.updateState(root(), (s) => {
     const e = s.early || {}
     const handled = Object.fromEntries(Object.entries(e.handled || {}).filter(([, at]) => Date.now() - at < 8 * 86400e3))
-    if (Date.now() - (e.lastAt || 0) < autoLib.EARLY_COOLDOWN_MS || handled[windowKey]) return false
-    s.early = { lastAt: Date.now(), handled: { ...handled, [windowKey]: Date.now() } }
+    if (Date.now() - (e.lastAt || 0) < autoLib.EARLY_COOLDOWN_MS || autoLib.earlyHandled(handled, live, why, lim)) return false
+    const plainKey = live + '@' + windowStamp(lim && lim.resetsAt)
+    const oldKey = live + '@' + ((lim && lim.resetsAt) || 'unknown')
+    s.early = { lastAt: Date.now(), handled: { ...handled, [windowKey]: Date.now(), [plainKey]: Date.now(), [oldKey]: Date.now() } }
     return true
   })
   if (!mine) return
-  const what = labelOf(live) + ' reached ' + Math.round(lim.percent) + '% of its ' + (why === 'weekly' ? 'weekly limit' : '5-hour limit')
-  log('early switch: ' + what + '; next is "' + to + '"')
-  const facts = { limit: why, fromUsed: Math.round(lim.percent), threshold: why === 'weekly' ? undefined : st.early, toUsed: usedPercent(to, why === 'weekly' ? 'weekly' : 'session') }
+  log('early switch: ' + what + '; next is "' + to + '"' + (skipped ? '. ' + skipped : ''))
+  const facts = { limit: why, fromUsed: Math.round(lim.percent), threshold: why === 'session' ? st.early : (Number.isFinite(st.weekly) ? st.weekly : autoLib.EARLY_WEEKLY),
+    toUsed: why === 'model' ? modelUsedOf(to, lim.model) : usedPercent(to, why === 'weekly' ? 'weekly' : 'session') }
   if (st.mode === 'ask') {
     notify('info', what + '. Switch to ' + labelOf(to) + ' now, so work doesn\'t stop?', 'Switch Now', 'Not Now')
       .then((p) => { if (p === 'Switch Now') earlySwitch(live, to, what, { ...facts, asked: true }) }, () => {})
@@ -1163,19 +2209,267 @@ function earlySwitchCheck() {
   earlySwitch(live, to, what, facts)
 }
 
+function repickAtClick(to, o) {
+  const st = store.getAutoContinue(root())
+  const rows = snapshotRows().filter((r) => !r.pinningOnly)
+  const opts = { pick: st.pick, order: st.order, weekly: st.weekly, ...o }
+  const re = autoLib.repick(rows, to, opts)
+  const skipped = re.to ? null : explainLib.skippedText(rows.filter((r) => r.name !== o.exclude), { weekly: st.weekly, early: o.early, models: o.models, labelOf })
+  return { ...re, skipped }
+}
+
 async function earlySwitch(from, to, what, facts) {
   earlyBusy = true
   try {
-    try { await switchTo(to, { quiet: true, by: 'early', activity: facts }) } catch (e) { log('early switch: ' + (e && e.message)) }
+    let res = null
+    try { res = await switchTo(to, { quiet: true, failQuietly: true, by: 'early', activity: facts }) } catch (e) {
+      log('early switch: ' + (e && e.message))
+      res = { ok: false, why: explainLib.plainError(e) }
+    }
     if (profilesLib.activeProfile(root()) !== to) {
-      notify('warn', "Couldn't switch to \"" + labelOf(to) + '" early. ' + what + '.')
+      const why = (res && res.why) || null
+      log('early switch to "' + to + '" failed' + (why ? ': ' + why : ''))
+      notify('warn', explainLib.autoSwitchFailText('early', labelOf(to), why, { what }), 'Try again').then((p) => {
+        if (p !== 'Try again' || profilesLib.activeProfile(root()) !== from || earlyBusy) return
+        const st = store.getAutoContinue(root())
+        const re = repickAtClick(to, { exclude: from, kind: facts && facts.limit, early: st.early, models: liveChatModels() })
+        if (!re.to) { notify('info', 'No other account has room to take the chats early now, so nothing was switched.' + (re.skipped ? ' ' + re.skipped + '.' : '')); return }
+        if (re.changed) log('early switch: "' + to + '" has no room to spare now; trying "' + re.to + '" instead')
+        earlySwitch(from, re.to, what, facts)
+      }, () => {})
       return
     }
+    await followAfterSwitchDone()
     notify('info', 'Switched to ' + labelOf(to) + ': ' + what + '. Work carries on from the next message.',
       'Switch Back').then(async (p) => { if (p === 'Switch Back' && (await confirmOrgSwitch(from))) switchTo(from, { by: 'switchback' }) }, () => {})
   } finally {
     earlyBusy = false
   }
+}
+
+let pinEarlyBusy = false
+async function pinnedEarlyCheck() {
+  if (!autoContinueOn() || pinEarlyBusy) return
+  const st = store.getAutoContinue(root())
+  if (!st.pinnedEarly || (st.pinned !== 'move' && st.pinned !== 'ask')) return
+  pinEarlyBusy = true
+  try {
+    for (const [from, list] of pinnedEarlyPlans(st, Date.now())) {
+      if (st.pinned === 'ask') askEarlyMove(from, list)
+      else for (const p of list) await moveEarly(p)
+    }
+  } catch (e) {
+    log('early move: ' + (e && e.message))
+  } finally {
+    pinEarlyBusy = false
+  }
+}
+
+const windowStamp = autoLib.windowStamp
+
+const PACE_SLACK_MS = 60 * 1000
+
+function paceWhat(name, lim, why) {
+  return labelOf(name) + ' is at ' + Math.round(lim.percent) + '% of its ' + limitWords(why, lim) +
+    ' and filling fast enough to reach it before its next usage reading'
+}
+
+function limitWords(why, lim) {
+  return why === 'model' ? ((lim && lim.model && lim.model !== 'scoped' ? lim.model : 'model') + ' weekly limit') : why === 'weekly' ? 'weekly limit' : '5-hour limit'
+}
+
+function modelUsedOf(name, model) {
+  const row = snapshotRows().find((r) => r.name === name)
+  const l = row && autoLib.scopedFor(row, model)
+  return l && typeof l.percent === 'number' ? Math.round(l.percent) : undefined
+}
+
+function liveChatModels(extra) {
+  const tick = pinTick()
+  let list = []
+  try { list = autoLib.runningModels(contextCache.chats, { on: (c) => !chatPin(c, tick) }) } catch (e) { log('chat models: ' + (e && e.message)) }
+  try { list = list.concat(autoLib.stoppedModels(autoLib.readState(root()).stops)) } catch (e) { log('chat models: ' + (e && e.message)) }
+  return extra === undefined ? list : list.concat([extra || null])
+}
+
+function noRoomOnce(key, account, what, lim, pinned, early) {
+  const now = Date.now()
+  const reset = lim && lim.resetsAt ? Date.parse(lim.resetsAt) : NaN
+  const first = autoLib.updateState(root(), (s) => {
+    const id = 'noroom:' + key
+    const cur = s.stops[id]
+    if (cur && now - (cur.seenAt || 0) < 60e3) return false
+    s.stops[id] = { state: 'no-room', account, what, blocking: (early && early.blocking) || null, resetAt: Number.isFinite(reset) ? reset : null,
+      at: (cur && cur.at) || now, seenAt: now, by: process.pid }
+    return !cur
+  })
+  if (first !== true) return
+  log(pinned ? 'pinned move: ' + what + '; no account has room for it, so it stays (the move at the limit takes over)'
+    : 'early switch: ' + what + (early && early.block ? ' (the others are held back by ' + early.block + ')' : '') +
+      '; no account has room for the chats on it, so it stays (auto-continue takes over at the limit)' + (early && early.skipped ? '. ' + early.skipped : ''))
+  if (!pinned && early && lim && typeof lim.percent === 'number') {
+    let back = null
+    try {
+      const then = explainLib.nextUp(early.rows, early.st, {}).main
+      if (then && then !== account) back = { label: labelOf(then), now: true }
+      else {
+        const n = autoLib.nextAvailable(early.rows.filter((r) => !r.pinningOnly), { exclude: account, kind: early.why, weekly: early.st.weekly, pick: early.st.pick, order: early.st.order, now })
+        if (n && n.name !== account) back = n.at <= now ? { label: labelOf(n.name), now: true } : { label: labelOf(n.name), when: explainLib.resetWhen(n.at) || clockText(n.at) }
+      }
+    } catch {  }
+    const limit = early.why === 'model' ? (lim.model || modelNameShown()) : early.why
+    notify('info', explainLib.noRoomNotice(labelOf(account), Math.round(lim.percent), limit, back), 'Open Accounts')
+      .then((c) => { if (c === 'Open Accounts') openAccounts() }, () => {})
+  }
+  postState()
+}
+
+const isEarlyRecent = (e, chatId, now) => !!e && typeof e === 'object' && e.chat === chatId && e.early === true && now - (e.at || 0) < autoLib.EARLY_COOLDOWN_MS
+
+function pinnedEarlyPlans(st, now) {
+  const rows = snapshotRows()
+  const stops = autoLib.readState(root()).stops
+  const out = new Map()
+  const tick = pinTick()
+  const listed = contextCache.chats || []
+  const more = (listed.running || []).filter((r) => !listed.some((c) => c.id === r.id))
+  for (const c of listed.concat(more)) {
+    const from = pinnedTo(c)
+    if (!from || chatPin(c, tick) !== from || waitingChats.has(c.id)) continue
+    const row = rows.find((r) => r.name === from)
+    const share = autoLib.earlyHit(row, st.pinnedEarly, st.pinnedWeekly, [c.model || null])
+    const hit = share || autoLib.paceHit(row, { horizonMs: trackerLib.POLL_BUSY_MS + PACE_SLACK_MS, weekly: st.pinnedWeekly, models: [c.model || null] })
+    if (!hit) continue
+    const why = hit.why
+    if (Object.values(stops).some((e) => isEarlyRecent(e, c.id, now) || stopHolds(e, c.id, now))) continue
+    const title = liveTitle(c.id, c.title)
+    if (!seatOf(c.id, tick)) {
+      const fit = phoneReopenable(c.id, title)
+      if (fit !== 'ok' && fit !== 'busy') continue
+    }
+    if (autoLib.limitStop(c.file)) continue
+    const avoid = autoLib.movedAwayFrom(stops, c.id, now)
+    const labels = moveLabels()
+    const to = autoLib.pickPinnedEarly(rows, { exclude: from, kind: why, model: c.model || null, pick: st.pinnedPick, order: st.pinnedOrder, off: st.pinnedOff, avoid,
+      ready: pinningWorks, early: st.pinnedEarly, weekly: st.pinnedWeekly, labels: labels.accounts, chatLabels: chatLabelsOf(c, labels) })
+    const lim = hit.lim
+    if (!to) { noRoomOnce('pinned:' + autoLib.earlyKey(from, why, lim) + ':' + c.id, from, (share ? labelOf(from) + ' reached ' + Math.round(lim.percent) + '% of its ' + limitWords(why, lim) : paceWhat(from, lim, why)) + ' (pinned chat "' + (title || c.title || 'A chat') + '")', lim, true); continue }
+    const used = Math.round(lim.percent)
+    const reset = lim.resetsAt ? Date.parse(lim.resetsAt) : NaN
+    const p = { chat: c.id, title: title || c.title || 'A chat', from, to, why, model: c.model || null, used, threshold: why === 'session' ? st.pinnedEarly : st.pinnedWeekly,
+      resetAt: Number.isFinite(reset) && reset > now ? reset : null, windowKey: from + '@' + windowStamp(lim.resetsAt),
+      paced: !share,
+      what: !share ? paceWhat(from, lim, why)
+        : labelOf(from) + ' reached ' + used + '% of its ' + limitWords(why, lim) }
+    if (!out.has(from)) out.set(from, [])
+    out.get(from).push(p)
+  }
+  return out
+}
+
+function askEarlyMove(from, all) {
+  const base = 'early-ask:' + all[0].windowKey
+  const key = base + ':' + process.pid
+  const chatKey = (p) => base + ':chat:' + p.chat
+  const now = Date.now()
+  let list = []
+  const mine = autoLib.updateState(root(), (s) => {
+    if (s.stops[key]) return false
+    list = all.filter((p) => !s.stops[chatKey(p)])
+    if (!list.length) return false
+    s.stops[key] = { state: 'early-asked', account: from, early: true, at: now, by: process.pid }
+    for (const p of list) s.stops[chatKey(p)] = { state: 'early-asked', account: from, askedChat: p.chat, at: now, by: process.pid }
+    return true
+  })
+  if (mine !== true || !list.length) return
+  const tos = [...new Set(list.map((p) => p.to))]
+  const chats = list.map((p) => '"' + p.title + '"')
+  const names = chats.length <= 3 ? chats.join(chats.length === 2 ? ' and ' : ', ') : chats.slice(0, 2).join(', ') + ' and ' + (chats.length - 2) + ' more'
+  const text = list[0].what + '. Move its pinned ' + (list.length === 1 ? 'chat ' : 'chats ') + names + ' to ' +
+    (tos.length === 1 ? labelOf(tos[0]) : 'other accounts with room') + ' now, so work doesn\'t stop?'
+  log('early move: asked about ' + list.length + ' pinned chat(s) on "' + from + '"')
+  notify('info', text, 'Move Now', 'Not Now').then(async (pick) => {
+    if (pick !== 'Move Now') return
+    for (const p of list) await moveEarly(p, true)
+  }, () => {})
+}
+
+async function moveEarly(p, asked) {
+  const now = Date.now()
+  const id = 'early:' + p.chat + ':' + now
+  const mine = autoLib.updateState(root(), (s) => {
+    if (Object.values(s.stops).some((e) => isEarlyRecent(e, p.chat, now) || stopHolds(e, p.chat, now))) return false
+    s.stops[id] = { chat: p.chat, title: p.title, account: p.from, to: p.to, kind: p.why, model: p.model || null, early: true, state: 'early',
+      resetAt: p.resetAt, at: now, by: process.pid, ...(asked ? { asked: true } : {}) }
+    return true
+  })
+  if (mine !== true) return
+  const chat = '"' + p.title + '"'
+  const fail = (why) => { autoLib.mark(root(), id, { state: 'failed' }); log('early move: not moving "' + p.title + '" to "' + p.to + '": ' + why) }
+  const chatNow = (contextCache.chats || []).find((c) => c.id === p.chat)
+  if (!chatNow || pinnedTo(chatNow) !== p.from) { fail('no longer pinned to "' + p.from + '"'); return }
+  if (autoLib.limitStop(chatNow.file)) { fail('it has stopped at a limit since'); return }
+  if (!pinningWorks(p.to)) { fail('no working pinning login'); return }
+  if (!autoLib.hasPinRoom(snapshotRows().find((r) => r.name === p.to), p.why, p.model)) { fail('no room'); return }
+  const title = liveTitle(p.chat, p.title)
+  const seat = seatOf(p.chat)
+  if (seat) {
+    autoLib.mark(root(), id, { movedTo: p.to, turning: true })
+    const goOn = () => {
+      const cur = autoLib.readState(root()).stops[id]
+      const c = (contextCache.chats || []).find((x) => x.id === p.chat)
+      return !!cur && cur.state === 'early' && !!c && pinnedTo(c) === p.from && !autoLib.limitStop(c.file)
+    }
+    const turned = await turnSeatRetrying(p.chat, p.to, seat, goOn, 'moved early, before the limit')
+    autoLib.updateState(root(), (s) => {
+      const cur = s.stops[id]
+      if (!cur) return
+      delete cur.turning
+      if (!turned.ok) delete cur.movedTo
+    })
+    if (turned.ok) { await movedEarlyLive(p, id, title, asked); return }
+    if (turned.reason === 'given-up') { fail('it has stopped at a limit or was moved since'); return }
+    log('early move: "' + p.title + '" couldn\'t move to "' + p.to + '" without a restart (' + turned.reason +
+      (turned.detail ? ': ' + turned.detail : '') + '); moving it by reopening it instead')
+    const fit = phoneReopenable(p.chat, title)
+    if (fit !== 'ok' && fit !== 'busy') { fail('not sure of its tab here'); return }
+  }
+  const r = await applyChatPin(p.chat, p.to, title, { reopen: true, safe: true, quiet: true })
+  if (!r.ok) { fail('the pin couldn\'t be written'); return }
+  autoLib.mark(root(), id, { movedTo: p.to })
+  logAct({ kind: 'pinmove', chatId: p.chat, chat: p.title, from: p.from, fromLabel: labelOf(p.from), to: p.to, toLabel: labelOf(p.to),
+    limit: p.why, early: true, fromUsed: p.used, threshold: p.threshold, resetAt: p.resetAt || undefined, asked: !!asked }, { key: 'pinmove:' + id })
+  log('early move: moved "' + p.title + '" from "' + p.from + '" to "' + p.to + '" (' + p.why + ' at ' + p.used + '%), ' + r.state)
+  postState()
+  const otherOrg = !!orgOf(p.from) && !!orgOf(p.to) && orgOf(p.from) !== orgOf(p.to)
+  if (r.state === 'reopened') {
+    notify('info', 'Moved ' + chat + ' from ' + labelOf(p.from) + ' to ' + labelOf(p.to) + ' early: ' + p.what + '. It runs on ' +
+      labelOf(p.to) + '\'s pinning login from now on' + (otherOrg ? ', in another organization, so the whole chat is read again' : '') + '.')
+  } else if (r.state === 'waiting') {
+    notify('info', p.what + ', so ' + chat + ' moves to ' + labelOf(p.to) + ' when this reply finishes. It runs on ' +
+      labelOf(p.to) + '\'s pinning login from then on.')
+  } else if (r.state === 'needs-reopen') {
+    notify('info', pinUnsureText(chat, labelOf(p.to)))
+  }
+}
+
+const LIVE_MOVE_SETTLE_MS = 60 * 1000
+
+async function movedEarlyLive(p, id, title, asked) {
+  const chat = '"' + p.title + '"'
+  const r = await applyChatPin(p.chat, p.to, title, { reopen: false, quiet: true })
+  if (!r.ok) {
+    log('early move: "' + p.title + '" runs on "' + p.to + '" now, but its pin couldn\'t be written; it stays pinned to "' + p.from + '"')
+    pinNotSaved(p.title, p.to)
+  }
+  autoLib.mark(root(), id, { movedTo: p.to, live: true, reopenedAt: Date.now() + LIVE_MOVE_SETTLE_MS })
+  logAct({ kind: 'pinmove', chatId: p.chat, chat: p.title, from: p.from, fromLabel: labelOf(p.from), to: p.to, toLabel: labelOf(p.to),
+    limit: p.why, early: true, fromUsed: p.used, threshold: p.threshold, resetAt: p.resetAt || undefined, asked: !!asked, live: true }, { key: 'pinmove:' + id })
+  log('early move: moved "' + p.title + '" from "' + p.from + '" to "' + p.to + '" (' + p.why + ' at ' + p.used + '%) without a restart')
+  postState()
+  const otherOrg = !!orgOf(p.from) && !!orgOf(p.to) && orgOf(p.from) !== orgOf(p.to)
+  notify('info', 'Moved ' + chat + ' from ' + labelOf(p.from) + ' to ' + labelOf(p.to) + ' early: ' + p.what + '. It carried on without restarting' +
+    (otherOrg ? ', in another organization, so the whole chat is read again' : '') + '.')
 }
 
 let updatingAll = false
@@ -1184,30 +2478,89 @@ async function refreshAllAccounts() {
   updatingAll = true
   updateUsageBar()
   postState()
+  const started = Date.now()
+  let live = null
   try {
-    await refreshLiveQuietly()
+    live = (await refreshLiveQuietly()).live
     if (trackingEnabled()) await trackerTick({ forcePoll: true, manual: true })
   } finally {
     updatingAll = false
     refreshAll()
   }
+  try { updatedNotes(started, live) } catch (e) { log('update notes: ' + (e && e.message)) }
 }
 
 async function refreshLiveQuietly() {
   const dirs = [null]
   const cur = currentAccount()
   if (cur.dir) dirs.push(cur.dir)
+  let live = null
   for (const dir of dirs) {
     const pauseKey = dir || DEFAULT_NAME
-    if ((usagePausedUntil.get(pauseKey) || 0) > Date.now()) continue
+    const key = usageLib.accountKey(dir)
+    const skip = (why, words) => {
+      log('live usage (update): ' + (dir ? 'this window\'s account' : 'the live account') + ' not read: ' + why)
+      if (!dir) live = { skipped: words }
+    }
+    const waitWords = 'Anthropic asked the Switcher to wait before reading again.'
+    if ((usagePausedUntil.get(pauseKey) || 0) > Date.now()) { skip('paused after "too many requests" (this window)', waitWords); continue }
+    if (usageLib.pausedUntil(root(), key) > Date.now()) { skip('paused after "too many requests" (every window)', waitWords); continue }
+    const release0 = locksLib.tryAcquire(root(), dir ? 'usage-' + key : 'live-usage', 30000)
+    if (!release0) { skip('another window is reading it', 'another window is reading it now.'); continue }
+    const old = dir ? usageLib.legacyKey(key) : null
+    const releaseOld = old ? locksLib.tryAcquire(root(), 'usage-' + old, 30000) : () => {}
+    if (!releaseOld) { release0(); skip('a window on an older build is reading it', 'another window is reading it now.'); continue }
+    const release = () => { releaseOld(); release0() }
     try {
-      const res = await liveLib.fetchUsage(dir)
-      if (res.ok) usageLib.writeLiveCache(root(), dir, res.utilization, res.loginExpiresAt)
-      else if (res.rateLimited) usagePausedUntil.set(pauseKey, Date.now() + (res.retryAfterMs || DEFAULT_USAGE_PAUSE_MS))
-      else log('live usage (update): ' + res.reason)
-    } catch (e) { log('live usage (update) failed: ' + (e && e.message)) }
+      const res = await (liveUsageRun || liveLib.fetchUsage)(dir)
+      const kept = usageLib.accountKey(dir) === key
+      if (!kept) log('live usage (update): the account changed during the reading; not kept')
+      else if (!dir) recordLiveReading(res)
+      else if (res && res.ok && cur.name) recordReadingOf(cur.name, res)
+      if (!dir) {
+        live = !kept ? { skipped: 'the live account changed while it was being read.' }
+          : res.ok ? { ok: true }
+            : res.skipped ? { skipped: res.skipped === 'token-expired' ? 'the sign-in is renewed by Claude Code the next time it is used.' : 'there is no saved login to read it with.' }
+              : { failed: explainLib.readFailText(readingsLib.kindOf(res)) }
+      }
+      if (!kept) {  } else if (res.ok) usageLib.writeCacheForKey(root(), key, res.utilization, Date.now(), res.loginExpiresAt)
+      else if (res.rateLimited) {
+        const until = Date.now() + (res.retryAfterMs || DEFAULT_USAGE_PAUSE_MS)
+        usagePausedUntil.set(pauseKey, until)
+        usageLib.pauseUntil(root(), key, until)
+      } else log('live usage (update): ' + res.reason)
+    } catch (e) {
+      log('live usage (update) failed: ' + (e && e.message))
+      if (!dir) live = { failed: explainLib.plainError(e) }
+    } finally { release() }
   }
   updateUsageBar()
+  return { live }
+}
+
+function busyAccounts() {
+  const live = profilesLib.activeProfile(root())
+  try { return new Set([...runningOn().values(), ...followingElsewhere(live)].filter((n) => n && n !== live)) } catch { return new Set() }
+}
+
+let busyPolling = false
+async function pollBusyUsage() {
+  if (!trackerAuto || !trackingEnabled() || busyPolling || trackerRunning) return
+  const busy = busyAccounts()
+  busyPolling = true
+  let read = false
+  try {
+    for (const r of await trackerLib.pollDue(root(), { busy })) {
+      if (r && r.polled) { read = true; if (r.seen) logReadingChange(r.name, r.seen, r) } else if (r && r.seen) logReadingChange(r.name, r.seen, r)
+      else if (r && r.failed) log('usage of "' + r.name + '"' + (busy.has(r.name) ? ' (a pinned chat runs on it)' : '') + ': ' + (r.reason || r.failed))
+    }
+    tellNoAccess()
+  } catch (e) {
+    log('usage readings failed: ' + (e && e.message))
+  } finally {
+    busyPolling = false
+  }
+  if (read) { updateUsageBar(); postState() }
 }
 
 let trackerAuto = true
@@ -1217,25 +2570,33 @@ async function trackerTick(opts) {
   if (trackerRunning || !trackingEnabled()) return
   trackerRunning = true
   trackerManual = !!(opts && opts.manual)
+  await warmRecordFacts()
   if (trackerManual) { updateUsageBar(); postState() }
   try {
-    const results = await trackerLib.tick(root(), { forcePoll: !!(opts && opts.forcePoll) })
+    const results = await trackerLib.tick(root(), { forcePoll: !!(opts && opts.forcePoll), busy: busyAccounts() })
     if (trackerManual) {
-      const limited = results.filter((r) => r.skipped === 'paused' || r.failed === 'rate-limited').map((r) => r.name)
+      const limited = results.filter((r) => r.skipped === 'paused' || r.failed === 'rate-limited').map((r) => labelOf(r.name))
       if (limited.length) {
         notify('info', 'Updated. Anthropic is rate-limiting usage checks for ' +
           limited.join(', ') + ', so ' +
           (limited.length === 1 ? 'that account shows its' : 'those show their') + ' last figures for now.')
       }
     }
+    const expired = []
     for (const r of results) {
       if (r.renewed) log('renewed saved login for "' + r.name + '"')
       else if (r.failed === 'rejected') {
         log('saved login for "' + r.name + '" was rejected; marked sign-in-again')
-        notify('warn', 'The saved login for "' + r.name + '" has expired.',
-          'Sign In Again').then((c) => { if (c) relogin(r.name) }, () => {})
-      } else if (r.failed) log('tracker: ' + r.name + ' ' + r.failed + (r.reason ? ': ' + r.reason : ''))
+        expired.push(r.name)
+      } else if (r.seen) logReadingChange(r.name, r.seen, r)
+      else if (r.failed) log('tracker: ' + r.name + ' ' + r.failed + (r.reason ? ': ' + r.reason : ''))
     }
+    if (expired.length === 1) {
+      notify('warn', 'The saved login for ' + labelOf(expired[0]) + ' has expired.', 'Sign In Again').then((c) => { if (c) relogin(expired[0]) }, () => {})
+    } else if (expired.length) {
+      notify('warn', explainLib.batchText(expired.map(labelOf), '', 'need signing in again') + '.', 'Open Accounts').then((c) => { if (c) openAccounts() }, () => {})
+    }
+    tellNoAccess()
   } catch (e) {
     log('tracker tick failed: ' + (e && e.message))
   } finally {
@@ -1246,9 +2607,26 @@ async function trackerTick(opts) {
 }
 
 async function switchTo(name, opts) {
-  if (typeof name !== 'string' || !profilesLib.exists(root(), name)) return
+  if (typeof name !== 'string' || !profilesLib.exists(root(), name)) return { ok: false, why: 'That account isn\'t saved any more.' }
+  if (refuseNoAccess(name, opts)) return { ok: false, code: 'NOACCESS', why: noAccessText(name) }
   await ensureGlobalMode()
-  await switchToProfile(name, opts)
+  return switchToProfile(name, opts)
+}
+
+const AUTO_SWITCH_BY = ['autocontinue', 'early']
+
+function noAccessText(name) {
+  return labelOf(name) + ' has no access now: the subscription or seat may have ended. It can be switched to again once a reading works.'
+}
+
+function refuseNoAccess(name, opts, known) {
+  if (opts && AUTO_SWITCH_BY.includes(opts.by)) return false
+  let no = known === true
+  if (!no) { try { const r = snapshotRows().find((x) => x.name === name); no = !!(r && r.noAccess) } catch { no = false } }
+  if (!no) return false
+  log('switch to "' + name + '" refused: it is marked No access')
+  notify('info', noAccessText(name), 'Open Accounts').then((c) => { if (c === 'Open Accounts') openAccounts() }, () => {})
+  return true
 }
 
 function loginArgs(email) {
@@ -1268,6 +2646,179 @@ function launchTerminal(title, dir, args) {
   })
   term.show()
   return term
+}
+
+const TERMINAL_LOGIN_ENV = ['CLAUDE_CONFIG_DIR', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDESWITCHER_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN']
+
+async function openTerminalAs(name) {
+  if (typeof name !== 'string' || !profilesLib.exists(root(), name)) return null
+  const label = labelOf(name)
+  const pinning = pinningReady(name) && loginsLib.hasLogin(root(), name)
+  const active = profilesLib.activeProfile(root()) === name
+  const pocket = active ? null : await makeTerminalPocket(name)
+  if (!pocket && !pinning && !active) {
+    if (terminalPockets()) {
+      const pick = await notify('info', label + ' can\'t run in a terminal right now: it has no login ready to hand to a chat. ' +
+        'Switch to it, and the terminal opens then.', 'Switch, then Open')
+      if (pick === 'Switch, then Open') {
+        switchTo(name).then((r) => { if (r && r.ok && profilesLib.activeProfile(root()) === name) return openTerminalAs(name) })
+          .catch((e) => log('terminal: switch, then open: ' + (e && e.message)))
+      }
+      return 'none'
+    }
+    const canMove = !profilesLib.pinningOnly(root(), name)
+    const pick = await notify('info', label + ' has no pinning login, so a terminal can\'t run as it while another account is active. ' +
+      'Give it a pinning login, then open the terminal again.', ...(canMove ? ['Use This Login for Pinning', 'Add Account for Pinning'] : ['Add Account for Pinning']))
+    if (pick === 'Use This Login for Pinning') mainToPinningFlow(name)
+    else if (pick === 'Add Account for Pinning') addPinning(name)
+    return 'none'
+  }
+  const bin = claude.resolveBin()
+  if (!bin) {
+    if (pocket) terminalsLib.removePocket(root(), pocket.id)
+    notify('error', "Couldn't find Claude Code's command-line tool (claude). Install Claude Code, or add it to your PATH, and try again.")
+    return null
+  }
+  const env = Object.fromEntries(TERMINAL_LOGIN_ENV.map((k) => [k, null]))
+  const args = []
+  let run = null
+  if (pocket) {
+    env.CLAUDE_SECURESTORAGE_CONFIG_DIR = pocket.dir
+    const settings = path.join(root(), 'pinning', name + '.settings.json')
+    try { if (fs.statSync(settings).size <= 65536) args.push('--settings', settings) } catch {  }
+    run = { sessionId: terminalsLib.newChatId(), pocketId: pocket.id, title: terminalsLib.pendingTitle(firstFolder(), new Date()) }
+    args.push('--session-id', run.sessionId)
+    try { await chatPins.setAsync(root(), run.sessionId, name, run.title, { terminal: true }) } catch (e) {
+      log('terminal: pinning the chat: ' + (e && e.message))
+      terminalsLib.removePocket(root(), pocket.id)
+      return null
+    }
+    await syncPins()
+  } else if (pinning) {
+    env.CLAUDE_SECURESTORAGE_CONFIG_DIR = loginsLib.dirFor(root(), name)
+    const settings = path.join(root(), 'pinning', name + '.settings.json')
+    try { if (fs.statSync(settings).size <= 65536) args.push('--settings', settings) } catch {  }
+  }
+  const term = vscode.window.createTerminal({
+    name: terminalsLib.terminalName(label, firstFolder()), env, iconPath: new vscode.ThemeIcon('terminal'), ...shell.terminalSpec(bin, args),
+  })
+  term.show()
+  if (pocket || pinning) markTerminalInUse(term, name, run)
+  if (run) trackTerminalChat(term, name, run)
+  if (pocket) refreshAll()
+  log('terminal: opened Claude Code as "' + name + '" ' + (pocket ? 'in a pocket of its own (chat ' + run.sessionId + ')' :
+    'on its ' + (pinning ? 'pinning login' : 'live login (the active account)')))
+  return pocket ? 'pocket' : pinning ? 'pinning' : 'active'
+}
+
+async function makeTerminalPocket(name) {
+  const pk = terminalPockets()
+  if (!pk) return null
+  const id = terminalsLib.newPocketId(root())
+  let made = null
+  try { made = await pk.create(root(), id, name, {}) } catch (e) { log('terminal: pocket: ' + (e && e.message)) }
+  const dir = terminalsLib.pocketPath(root(), id)
+  if (typeof made !== 'string' || !dir || !fs.existsSync(dir)) {
+    if (!made) log('terminal: no pocket for "' + name + '"')
+    terminalsLib.removePocket(root(), id)
+    return null
+  }
+  return { id, dir }
+}
+
+const terminalChats = new Map()
+
+function terminalChatTitle(rec) { return liveTitle(rec.sessionId, rec.title) || rec.title }
+
+function showTerminalName(rec) {
+  const want = terminalsLib.terminalName(labelOf(rec.account), rec.folder)
+  if (rec.shown === want) { rec.pending = false; return }
+  if (vscode.window.activeTerminal !== rec.term) { rec.pending = true; return }
+  rec.pending = false
+  rec.shown = want
+  Promise.resolve(vscode.commands.executeCommand('workbench.action.terminal.renameWithArg', { name: want }))
+    .catch((e) => { rec.shown = null; rec.pending = true; log('terminal: renaming: ' + (e && e.message)) })
+}
+
+function syncTerminalChats(why) {
+  if (!terminalChats.size) return
+  try {
+    const live = new Map(pocketList().map((p) => [p.id, p]))
+    for (const rec of terminalChats.values()) {
+      const p = live.get(rec.pocketId)
+      if (p && p.account && p.account !== rec.account && profilesLib.exists(root(), p.account)) {
+        rec.account = p.account
+        log(terminalsLib.chatLine({ title: terminalChatTitle(rec), event: 'moved', label: labelOf(p.account), at: new Date(), why }))
+      }
+      showTerminalName(rec)
+    }
+  } catch (e) { log('terminal: names: ' + (e && e.message)) }
+}
+
+function trackTerminalChat(term, name, run) {
+  const rec = { term, account: name, folder: firstFolder(), sessionId: run.sessionId, pocketId: run.pocketId, title: run.title,
+    openedAt: Date.now(), shown: terminalsLib.terminalName(labelOf(name), firstFolder()), pending: false, sub: null }
+  terminalChats.set(run.pocketId, rec)
+  if (typeof vscode.window.onDidChangeActiveTerminal === 'function') {
+    rec.sub = vscode.window.onDidChangeActiveTerminal((t) => { if (t === term && rec.pending) showTerminalName(rec) })
+  }
+  log(terminalsLib.chatLine({ title: rec.title, event: 'opened', label: labelOf(name), folder: rec.folder }))
+}
+
+function markTerminalInUse(term, name, run) {
+  let file = null
+  let closed = false
+  const sub = vscode.window.onDidCloseTerminal((t) => {
+    if (t !== term) return
+    sub.dispose()
+    closed = true
+    if (file) { try { fs.rmSync(file, { force: true }) } catch {  } }
+    if (run) {
+      const rec = terminalChats.get(run.pocketId)
+      terminalChats.delete(run.pocketId)
+      if (rec) {
+        try { if (rec.sub) rec.sub.dispose() } catch {  }
+        log(terminalsLib.chatLine({ title: terminalChatTitle(rec), event: 'closed', ranMs: Date.now() - rec.openedAt }))
+      }
+      endTerminalChat(run)
+    }
+  })
+  Promise.resolve(term.processId).then((pid) => {
+    if (!Number.isInteger(pid) || pid <= 0 || closed) return
+    const dir = path.join(root(), 'pinning', '.inuse')
+    file = path.join(dir, pid + '.json')
+    fs.mkdirSync(dir, { recursive: true })
+    const note = run
+      ? terminalsLib.pocketNote({ name, pid, sessionId: run.sessionId, cwd: firstFolder(), root: root(), pocketId: run.pocketId })
+      : { v: 1, name, pid, sessionId: null, cwd: firstFolder() || null, startedAt: Date.now(), terminal: true }
+    const write = () => fsx.writeFileAtomic(file, JSON.stringify(note) + '\n')
+    try { write() } catch (e) {
+      log('terminal: in-use note: ' + (e && e.message) + '; trying again')
+      setTimeout(() => {
+        if (closed) return
+        try { write() } catch (e2) {
+          log('terminal: in-use note of "' + name + '" could not be written (' + (e2 && e2.message) + ')' +
+            (run ? '; its pocket may be swept after 2 minutes, and the chat then signed out' : ''))
+        }
+      }, 1000)
+    }
+  }, () => {}).catch((e) => log('terminal: in-use note: ' + (e && e.message)))
+}
+
+function endTerminalChat(run) {
+  const pk = pocketsLib()
+  let mayGo = true
+  try { if (pk && typeof pk.rescueBeforeRemove === 'function') mayGo = pk.rescueBeforeRemove(root(), run.pocketId, { log: (m) => log('pockets: ' + m) }) } catch { mayGo = false }
+  if (mayGo) terminalsLib.removePocket(root(), run.pocketId)
+  try {
+    if (!chatPins.chatFile(path.join(windowsLib.claudeDir(), 'projects'), run.sessionId)) {
+      const pin = chatPins.read(root()).find((p) => p.id === run.sessionId)
+      if (pin && pin.terminal) {
+        chatPins.removeAsync(root(), run.sessionId).then((gone) => gone ? syncPins().then(() => refreshAll()) : null)
+          .catch((e) => log('terminal: closing: ' + (e && e.message)))
+      }
+    }
+  } catch (e) { log('terminal: closing: ' + (e && e.message)) }
 }
 
 let loginPollMs = 1500
@@ -1369,8 +2920,8 @@ function trackLogin(name, dir, startedAt, isNew) {
       if (res.ok) return finalizeLogin(name, dir, res.status, isNew)
       if (res.reason === 'timed out') {
         notify('warn', 
-          'Stopped waiting for "' + name + '" after 15 minutes. If you did finish, reload the ' +
-          'window and it will be picked up automatically.')
+          'Stopped waiting for "' + name + '" after 15 minutes. If you finished signing in, it\'s picked up by itself ' +
+          'within a few minutes. Otherwise use Sign In Again.')
       }
       return null
     })
@@ -1386,7 +2937,17 @@ function trackLogin(name, dir, startedAt, isNew) {
 
 function signedInAs(dir, st) {
   const id = store.identityFromFile(path.join(dir, '.claude.json'))
-  return { accountUuid: (id && id.accountUuid) || null, email: (id && id.email) || (st && st.email) || null }
+  return { accountUuid: (id && id.accountUuid) || null, email: (id && id.email) || (st && st.email) || null, orgUuid: orgUuidIn(dir) }
+}
+
+function orgUuidIn(dir) {
+  const j = fsx.readJsonLoose(path.join(dir, '.claude.json'), null)
+  const o = j && j.oauthAccount
+  return (o && typeof o.organizationUuid === 'string' && o.organizationUuid) || null
+}
+
+function signInWho(s) {
+  return { email: s.email, accountUuid: s.accountUuid, orgUuid: s.dir ? orgUuidIn(s.dir) : null }
 }
 
 async function finalizeLogin(name, dir, st, isNew) {
@@ -1420,7 +2981,7 @@ async function finalizeLogin(name, dir, st, isNew) {
   } catch (e) {
     if (e && e.code === 'ENOIDENTITY') {
       notify('info', '"' + name + '" signed in. It will be added as soon as Claude Code has ' +
-        'written its account details, on its own or at the next reload.')
+        'written its account details, on its own within a minute or so.')
       return
     }
     if (e && e.code === 'EACCOUNTMISMATCH') {
@@ -1464,7 +3025,7 @@ function syncStagedLogins() {
 
     const id = store.identity(root(), a.name)
     if (!id || (!id.email && !id.accountUuid)) continue
-    const dup = profilesLib.findSameAccount(root(), id, a.name)
+    const dup = profilesLib.findSameAccount(root(), Object.assign({}, id, { orgUuid: orgUuidIn(dir) }), a.name)
     if (dup) {
       log('not importing "' + a.name + '": it is the same account as "' + dup + '"')
       notify('warn', '"' + a.name + '" is signed in as ' + id.email +
@@ -1476,7 +3037,7 @@ function syncStagedLogins() {
     try {
       profilesLib.importFromDir(root(), a.name, dir, { move: true, sameAccountOnly: true })
       imported.push(a.name)
-      log('imported staged login "' + a.name + '" (' + id.email + ')')
+      log('imported staged login "' + a.name + '"')
     } catch (e) {
       log('import of "' + a.name + '" failed: ' + (e && e.message))
     } finally {
@@ -1492,6 +3053,7 @@ function liveLoginUnsaved() {
 }
 
 async function addAccount() {
+  warmUnlocks()
   await ensureGlobalMode()
   const unsaved = liveLoginUnsaved()
   const canImport = editionLib.hasFeature(edition, 'transfer')
@@ -1514,8 +3076,27 @@ async function saveCurrentLogin(suggested) {
     notify('warn', "You're not signed in to Claude Code yet, so there's nothing to save. Sign in first, then try again.")
     return null
   }
+  const writtenBack = () => {
+    let back = null
+    try { back = loginsLib.writtenBackOf(root()) } catch { back = null }
+    if (!back) return false
+    notify('warn', 'Nothing was saved: the login Claude Code is using now is ' + labelOf(back.name) + '\'s pinning login, which a chat wrote back. ' +
+      'Run /login first, then save.')
+    return true
+  }
+  if (writtenBack()) return null
   const id = profilesLib.currentIdentity()
   const already = id ? profilesLib.findSameAccount(root(), id, null) : null
+  const lineDoubtful = (n) => {
+    let v = 'no'
+    try { v = profilesLib.lineNamesLive(root(), profilesLib.liveSnapshot(), n) } catch { v = 'no' }
+    if (v === 'own' || v === 'yes') return false
+    notify('warn', v === 'wait' ? 'Nothing was saved: Claude Code is still writing who just signed in. Try again in a few seconds.'
+      : 'Nothing was saved: Claude Code names ' + labelOf(n) + ' as signed in, but its login isn\'t ' + labelOf(n) + '\'s saved one, and a chat ' +
+        'pinned to ' + labelOf(n) + ' started since, so whose login this is can\'t be told. Run /login in a chat that isn\'t pinned, then save it.')
+    return true
+  }
+  if (already && lineDoubtful(already)) return null
   let name = await ui.input({
     title: 'Save Current Login',
     prompt: 'Name for the account currently signed in' + (id && id.email ? ' (' + id.email + ')' : ''),
@@ -1523,7 +3104,9 @@ async function saveCurrentLogin(suggested) {
     placeHolder: 'work-team',
     validateInput: (v) => {
       if (!v) return 'Name is required'
-      if (!store.validName(v)) return 'Use 1-32 chars: letters, digits, dot, underscore, hyphen'
+      if (!store.validName(v) || (v !== already && !store.safeName(v))) {
+        return 'Use 1-32 letters, digits, dots, underscores or hyphens, not ending in a dot, and not a name Windows keeps for itself (con, nul, aux, com1...)'
+      }
       if (v !== already && profilesLib.exists(root(), v) && !(id && profilesLib.sameAccount(profilesLib.savedWho(root(), v), id))) {
         return '"' + v + '" is another saved account. Pick a new name.'
       }
@@ -1538,11 +3121,15 @@ async function saveCurrentLogin(suggested) {
     if (choice !== update) return null
     name = already
   }
+  if (writtenBack()) return null
+  if (profilesLib.exists(root(), name) && lineDoubtful(name)) return null
   let saved
   try { saved = profilesLib.capture(root(), name) } catch (e) {
     notify('warn', 'Nothing was saved: ' + (e && e.message))
     return null
   }
+  passesNow([name])
+  approveMovesSoon()
   refreshAll()
   notify('info', 'Saved "' + name + '"' + (saved.email ? ' (' + saved.email + ')' : '') + '.')
   return name
@@ -1561,7 +3148,7 @@ function globalItems() {
   }
   return inOrder(profilesLib.list(root())).map((p) => ({
     label: (p.name === active ? '$(check) ' : '$(blank) ') + labelOf(p.name),
-    description: [figures(p.name), p.email, p.org].filter(Boolean).join('  ·  '),
+    description: [p.pinningOnly === true ? 'pinning only' : null, figures(p.name), p.email, p.org].filter(Boolean).join('  ·  '),
     name: p.name,
   }))
 }
@@ -1580,32 +3167,106 @@ async function forgetAccount(nameArg) {
   const name = typeof nameArg === 'string' && profilesLib.exists(root(), nameArg)
     ? nameArg : await pickSaved('Forget which saved account?')
   if (!name) return
-  const confirm = await notify('warn', 
-    'Forget "' + labelOf(name) + '"? This deletes its saved login and its pinning login, and unpins its chats and folders. ' +
-    'Your chats, and the Claude account itself, are untouched.',
-    { modal: true }, 'Forget')
+  const pinnedBefore = forgetSnapshot(name)
+  const titles = forgetTitles(pinnedBefore)
+  const forgottenLabel = labelOf(name)
+  const texts = explainLib.forgetTexts(forgottenLabel, pinnedBefore.chats.length, pinnedBefore.folders.length, titles)
+  const pinned = pinnedBefore.chats.length + pinnedBefore.folders.length
+  const confirm = await notify('warn', texts.confirm, { modal: true }, ...(pinned ? ['Forget', 'Move pins first…'] : ['Forget']))
+  if (confirm === 'Move pins first…') return movePinsThenForget(name, pinnedBefore)
   if (confirm !== 'Forget') return
   profilesLib.remove(root(), name)
   setPref('accountOrder', prefOf('accountOrder')).then(() => {}, () => {})
   setPref('dismissedNotes', prefOf('dismissedNotes')).then(() => {}, () => {})
-  try {
-    chatPins.forget(root(), name)
-    for (const [folder, n] of Object.entries(store.getPins(root()))) if (n === name) store.setPin(root(), folder, null)
-    await loginsLib.remove(root(), name)
-    await syncPins()
-    repin()
-  } catch (e) { log('pins: ' + e.message) }
+  const left = await forgetSteps(name)
+  try { repin() } catch (e) { log('pins: ' + (e && e.message)) }
   try { store.setArtifacts(root(), name, 'on') } catch (e) { log('artifacts pref: ' + e.message) }
   writePinnedSettings(name)
+  approveMovesSoon()
   refreshAll()
-  notify('info', 'Forgot "' + labelOf(name) + '".')
+  try { readingsLib.drop(root(), name) } catch {  }
+  try { store.dropFromGroups(root(), name) } catch (e) { log('groups: ' + (e && e.message)) }
+  if (titles.length) log('forgot "' + name + '"; unpinned: ' + titles.join(', '))
+  if (!left.length) notify('info', texts.result)
+  else {
+    notify('warn', 'Forgot "' + forgottenLabel + '", but couldn\'t remove ' + left.join(', ') + ' yet (another window may be using ' +
+      (left.length > 1 ? 'them' : 'it') + '). The Switcher tries again in a minute.')
+    forgetRetry(name, 1, pinnedBefore, forgottenLabel)
+  }
 }
+
+function forgetTitles(snap) {
+  let pins = []
+  try { pins = chatPins.read(root()) } catch {  }
+  return [
+    ...snap.chats.map((id) => { const p = pins.find((x) => x.id === id); return '"' + String((p && p.title) || 'A chat').slice(0, 60) + '"' }),
+    ...snap.folders.map((f) => path.basename(f) || f),
+  ]
+}
+
+async function movePinsThenForget(name, snap) {
+  const others = accountNames().filter((n) => n !== name && (pinningReady(n) || passReady(n)))
+  if (!others.length) { notify('info', 'No other account can take pinned chats yet. Add a pinning login to one first.'); return }
+  const pick = await ui.pick(others.map((n) => ({ label: labelOf(n), name: n })), { placeHolder: 'Move ' + labelOf(name) + '\'s pins to which account?' })
+  if (!pick) return
+  for (const id of snap.chats) await movePin({ id, to: pick.name })
+  for (const folder of snap.folders) await movePin({ folder, to: pick.name })
+  return forgetAccount(name)
+}
+
+function forgetSnapshot(name) {
+  let chats = []
+  let folders = []
+  try { chats = chatPins.read(root()).filter((p) => p.name === name).map((p) => p.id) } catch {  }
+  try { folders = Object.entries(store.getPins(root())).filter(([, n]) => n === name).map(([f]) => f) } catch {  }
+  return { chats, folders }
+}
+
+async function forgetSteps(name, only) {
+  const left = []
+  const step = async (what, fn) => {
+    try { if ((await fn()) === false) left.push(what) } catch (e) { left.push(what); log('forget "' + name + '": ' + what + ': ' + (e && e.message)) }
+  }
+  if (only) {
+    await step('its chat pins', () => chatPins.forgetIdsAsync(root(), name, only.chats, { waitMs: FORGET_PINS_WAIT_MS }).then(() => true))
+    await step('its folder pins', () => {
+      const now = store.getPins(root())
+      for (const f of only.folders) if (now[f] === name) store.setPin(root(), f, null)
+      return true
+    })
+    try { await syncPins() } catch (e) { log('pins: ' + (e && e.message)) }
+    return left
+  }
+  await step('its pass', () => { const pk = pocketsLib(); return pk && typeof pk.forget === 'function' ? pk.forget(root(), name) : true })
+  await step('its pinning login', () => loginsLib.remove(root(), name).then(() => true))
+  await step('its chat pins', () => chatPins.forgetAsync(root(), name, { waitMs: FORGET_PINS_WAIT_MS }).then(() => true))
+  await step('its folder pins', () => {
+    for (const [folder, n] of Object.entries(store.getPins(root()))) if (n === name) store.setPin(root(), folder, null)
+    return true
+  })
+  try { await syncPins() } catch (e) { log('pins: ' + (e && e.message)) }
+  return left
+}
+
+function forgetRetry(name, n, pinnedBefore, label) {
+  const t = setTimeout(async () => {
+    const again = profilesLib.exists(root(), name)
+    const left = await forgetSteps(name, again ? (pinnedBefore || { chats: [], folders: [] }) : undefined)
+    if (!left.length) { log('forget "' + name + '": finished' + (again ? ' (its old pins only: the name is saved again)' : '')); refreshAll(); return }
+    if (n < 3) { forgetRetry(name, n + 1, pinnedBefore, label); return }
+    notify('warn', 'Couldn\'t finish forgetting "' + (label || name) + '": ' + left.join(', ') + ' could not be removed: another window keeps them busy.')
+  }, FORGET_RETRY_MS)
+  if (t.unref) t.unref()
+}
+let FORGET_RETRY_MS = 60000
+let FORGET_PINS_WAIT_MS = undefined
 
 function editAccount(name, label, icon, color) {
   if (!profilesLib.exists(root(), name)) return false
   const patch = {}
   if (typeof label === 'string' && store.validLabel(label.trim())) patch.label = label.trim()
   if (typeof icon === 'string' && store.validIcon(icon)) patch.icon = icon
+  else if (icon === null) patch.icon = null
   if (color === 'auto') patch.color = null
   else if (store.validColor(color)) patch.color = color
   if (!Object.keys(patch).length) return false
@@ -1701,35 +3362,90 @@ async function resolveMachineConfigDir(modal) {
   return true
 }
 
-async function globalSwitch() {
+async function globalSwitch(how) {
   await ensureGlobalMode()
   syncStagedLogins()
-  await openAccounts()
+  if (how === 'page') return openAccounts()
+  const rows = snapshotRows()
+  const active = profilesLib.activeProfile(root())
+  const items = inOrder(profilesLib.list(root())).map((p) => {
+    const r = rows.find((x) => x.name === p.name)
+    const figures = !r ? null : r.needsLogin ? 'sign in again' : r.noAccess ? 'no access' : explainLib.figuresShort(r)
+    return {
+      label: (p.name === active ? '$(check) ' : '$(blank) ') + labelOf(p.name),
+      description: [p.name === active ? 'live' : null, p.pinningOnly === true ? 'pinning only' : null, figures, p.email].filter(Boolean).join(' · '),
+      name: p.name, pinningOnly: p.pinningOnly === true, needsLogin: !!(r ? r.needsLogin : p.needsLogin), noAccess: !!(r && r.noAccess),
+    }
+  })
+  if (!items.length) return openAccounts()
+  const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Switch to which account? Type a few letters, Enter switches.', matchOnDescription: true })
+  if (!pick || pick.name === active) return
+  if (pick.pinningOnly) { notify('info', labelOf(pick.name) + ' is for pinned chats only, so it can\'t be the live account.'); return }
+  if (pick.needsLogin) { notify('info', labelOf(pick.name) + ' needs signing in again before it can be switched to. Use "Sign in again" on its card.', 'Open Accounts').then((c) => { if (c === 'Open Accounts') openAccounts() }, () => {}); return }
+  if (refuseNoAccess(pick.name, { by: 'command' }, pick.noAccess)) return
+  if (await confirmOrgSwitch(pick.name)) await switchTo(pick.name, { by: 'command' })
 }
 
 let switchQueue = Promise.resolve()
 function switchToProfile(name, opts) {
+  warmUnlocks()
   const run = switchQueue.then(() => doSwitch(name, opts))
   switchQueue = run.catch(() => {})
   return run
 }
 
-function lockAccounts(names) {
-  return vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Waiting for a background login renewal to finish...' },
-    () => switchLib.lockAccounts(root(), names))
+function switchProgress(label) {
+  let cur = null
+  let line = null
+  const tell = (c) => { try { if (c && c.report && line) c.report.report({ message: line }) } catch {  } }
+  const open = () => {
+    if (cur) return
+    const c = cur = { report: null, finish: null, closed: false }
+    try {
+      Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Switching to ' + label + '…' }, (p) => {
+        c.report = p
+        tell(c)
+        return c.closed ? Promise.resolve() : new Promise((r) => { c.finish = r })
+      })).catch(() => {})
+    } catch {  }
+  }
+  return {
+    show: open,
+    say(text) { line = text; if (cur) tell(cur); else open() },
+    update(text) { if (cur) { line = text; tell(cur) } },
+    end() { if (!cur) return; cur.closed = true; if (cur.finish) cur.finish(); cur = null; line = null },
+  }
 }
 
+function lockAccounts(names, progress) {
+  const slow = progress ? setTimeout(() => progress.say('Waiting for a background login renewal to finish…'), 400) : null
+  return Promise.resolve(switchLib.lockAccounts(root(), names)).finally(() => { if (slow) clearTimeout(slow) })
+}
+
+let holderName = (file) => require('./lib/holders').nameNow(file)
+
 async function doSwitch(name, opts) {
+  const progress = switchProgress(labelOf(name))
+  try { return await switchSteps(name, opts, progress) } finally { progress.end() }
+}
+
+async function switchSteps(name, opts, progress) {
   const quiet = !!(opts && opts.quiet)
+  const failQuietly = !!(opts && opts.failQuietly)
   const pick = { name }
+  try {
+    const dpapi = require('./lib/dpapi')
+    if (!dpapi.isReady()) progress.show()
+    await dpapi.ready()
+  } catch {  }
   let active = profilesLib.activeProfile(root())
   if (active === pick.name) {
     notify('info', 'Already signed in as "' + labelOf(pick.name) + '".')
-    return
+    return { ok: true }
   }
 
   if (!active && liveLoginUnsaved()) {
+    progress.end()
     const id = profilesLib.currentIdentity()
     const choice = await notify('warn', 
       'The account Claude Code is using now' + (id && id.email ? ' (' + id.email + ')' : '') + " isn't saved in the " +
@@ -1737,63 +3453,105 @@ async function doSwitch(name, opts) {
       { modal: true }, 'Save It First', 'Switch Without Saving')
     if (choice === 'Save It First') {
       active = await saveCurrentLogin()
-      if (!active) return
-    } else if (choice !== 'Switch Without Saving') return
+      if (!active) return { ok: false, code: 'DECLINED' }
+    } else if (choice !== 'Switch Without Saving') return { ok: false, code: 'DECLINED' }
+  } else if (active && profilesLib.hasCurrentLogin() && profilesLib.activeProfileSure(root()) !== active) {
+    progress.end()
+    const choice = await notify('warn',
+      'The login Claude Code is using now may not be ' + labelOf(active) + '\'s: a chat pinned to it started since, and its name is all ' +
+      'Claude Code shows. Switching replaces that login without saving it. To keep it, run /login in a chat that isn\'t pinned and save it first.',
+      { modal: true }, 'Switch Without Saving')
+    if (choice !== 'Switch Without Saving') return { ok: false, code: 'DECLINED' }
   }
 
   let applied
+  let holder = null
+  let heldFile = null
+  progress.show()
   try {
     const by = (opts && opts.by) || 'command'
-    const res = await switchLib.switchAccount(root(), pick.name, { lock: lockAccounts, log, by, withoutSaving: true, skipClaudeCache: claudeCacheMixed(),
-      activity: opts && opts.activity })
+    const res = await switchLib.switchAccount(root(), pick.name, { lock: (names) => lockAccounts(names, progress), log, by, withoutSaving: true,
+      skipClaudeCache: claudeCacheMixed(), activity: opts && opts.activity,
+      onHeld: (h) => {
+        heldFile = h.file
+        progress.say(explainLib.heldWaitText(h.file))
+        holder = Promise.resolve(h.path ? holderName(h.path) : null).catch(() => null)
+        holder.then((n) => { if (n) progress.update(explainLib.heldWaitText(h.file, n)) }, () => {})
+      } })
     if (!res.switched) {
       notify('info', 'Already signed in as "' + labelOf(pick.name) + '".')
-      return
+      return { ok: true }
     }
     applied = res
+    const moving = refillPockets([active, pick.name]).then(() => followLiveNow('the switch to ' + labelOf(pick.name), true)).catch(() => {})
+    followAfterSwitch = moving
+    moving.then(() => { if (followAfterSwitch === moving) followAfterSwitch = null }, () => {})
   } catch (e) {
     const code = e && e.code
-    if (code === 'BUSY') notify('error', 'Switch cancelled: a background login renewal did not finish. Try again in a minute.')
-    else if (code === 'MOVING') notify('error', 'Switch cancelled: the live account kept changing in another window. Try again.')
-    else if (code === 'CAPTURE') {
-      const why = e.cause && e.cause.message
-      log('pre-switch capture of "' + e.account + '" failed: ' + why)
-      notify('error', 'Switch cancelled: the login Claude Code is using now couldn\'t be saved to "' +
-        labelOf(e.account) + '" first. ' + why + ' Nothing was changed.')
-    } else {
-      const why = String((e && e.message) || 'something went wrong').replace(/\.?$/, '.')
-      notify('error', 'Switch failed: ' + why + (code === 'ENOIDENTITY' ? '' : ' Your previous login is still in place.'))
+    progress.end()
+    if (code === 'PINNINGONLY') {
+      const why = labelOf(pick.name) + ' is used for pinning only, so it can\'t be the active account until it is signed in again.'
+      if (failQuietly) return { ok: false, code, why }
+      notify('info', why, 'Sign in again').then((c) => { if (c) relogin(pick.name) }, () => {})
+      return { ok: false, code, why }
     }
-    return
+    let why
+    let buttons = []
+    if (code === 'BUSY') why = 'A background login renewal did not finish. Try again in a minute.'
+    else if (code === 'MOVING') why = 'The live account kept changing in another window. Try again.'
+    else if (code === 'HELD') {
+      const cause = e.cause || {}
+      const file = heldFile || (cause.file ? fsx.tilde(cause.file) : null)
+      const name = await (holder || (cause.file ? Promise.resolve(holderName(cause.file)).catch(() => null) : Promise.resolve(null)))
+      why = explainLib.heldText(file, name, cause.previousKept)
+      log('switch to "' + pick.name + '": not switched; ' + why)
+      buttons = ['Try again', 'Show log']
+    } else if (code === 'DAMAGED') { why = e.message; buttons = ['Show log'] }
+    else if (code === 'CAPTURE') {
+      const cause = e.cause && e.cause.message
+      log('pre-switch capture of "' + e.account + '" failed: ' + cause)
+      why = 'The login Claude Code is using now couldn\'t be saved to "' + labelOf(e.account) + '" first. ' + explainLib.plainError(e.cause) + ' Nothing was changed.'
+    } else {
+      log('switch to "' + pick.name + '" failed: ' + ((e && e.message) || e))
+      why = explainLib.plainError(e).replace(/\.?$/, '.') + (code === 'ENOIDENTITY' ? '' : ' Your previous login is still in place.')
+      buttons = ['Try again']
+    }
+    if (failQuietly) return { ok: false, code, why }
+    notify('error', (code === 'BUSY' || code === 'MOVING' || code === 'CAPTURE' ? 'Switch cancelled: ' : 'Switch failed: ') + why, ...buttons).then((b) => {
+      if (b === 'Show log') output.show(true)
+      else if (b === 'Try again') switchTo(pick.name, opts).catch(() => {})
+    }, () => {})
+    return { ok: false, code, why }
   }
 
-  const st = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Switching to ' + labelOf(pick.name) + '...' },
-    () => Promise.resolve(claude.authStatus(profilesLib.paths().claudeDir)))
+  const st = await Promise.resolve(claude.authStatus(profilesLib.paths().claudeDir))
+  progress.end()
 
   refreshAll()
 
   if (st.ok && !st.loggedIn) {
     notify('warn', 'Switched to "' + labelOf(pick.name) + '" but it reports signed out. ' +
       'Its saved login may have expired.', 'Sign In Again').then((c) => { if (c) relogin(pick.name) }, () => {})
-    return
+    return { ok: true }
   }
 
   const who = (st.ok && st.email) || applied.email || pick.name
   if (pinnedHere()) {
     notify('info', 'Other windows now use ' + who + '. This window stays on ' +
       labelOf(pinState.name) + ' because its folder is pinned.')
-    return
+    return { ok: true }
   }
-  if (quiet) return
+  if (quiet) return { ok: true }
   notify('info', 'Now signed in as ' + who + '. Your chats and history are untouched, ' +
     'and open chats use it from their next message.')
+  return { ok: true }
 }
 
 function accountItems(current) {
   return inOrder(profilesLib.list(root())).map((p) => ({
     label: (p.name === current ? '$(pin) ' : '$(blank) ') + labelOf(p.name),
-    description: [p.email, pinningReady(p.name) ? 'pinning login: ' + daysPhrase(pinningOf(p.name).expiresAt) + ' left' : 'needs a pinning login (one more sign-in)']
+    description: [p.pinningOnly === true ? 'pinning only' : null, p.email, pinningReady(p.name) ? 'pinning login: ' + daysPhrase(pinningOf(p.name).expiresAt) + ' left'
+      : pinningWorks(p.name) ? 'ready for pinned chats' : 'needs a pinning login (one more sign-in)']
       .filter(Boolean).join('  ·  '),
     name: p.name,
   }))
@@ -1854,15 +3612,68 @@ let foreignWrapperWarned = false
 
 async function syncPins() {
   let count = 0
+  let pinned = false
+  let recheck = false
   try {
     const folders = Object.entries(store.getPins(root())).map(([folder, name]) => ({ folder, name }))
-    count = chatPins.writeWrapperFile(root(), folders, (n) => loginsLib.wrapperLogin(root(), n))
+    let live = liveForWrapper()
+    if (live && !(wrapperChecked && wrapperChecked.path === wrapperPath)) {
+      if (chatPins.liveOf(root()) !== live) live = null
+      if (wrapperPath) recheck = true
+    }
+    count = chatPins.writeWrapperFile(root(), folders, (n) => loginsLib.wrapperLogin(root(), n), undefined, live)
+    pinned = count - (live && chatPins.liveOf(root()) === live ? 1 : 0) > 0
   } catch (e) { log('pins: writing the wrapper\'s list: ' + (e && e.message)) }
-  return syncWrapper(count > 0)
+  if (recheck) wrapperWorks().then(() => syncPins(), () => {}).catch((e) => log('pins: ' + (e && e.message)))
+  return syncWrapper(count > 0, pinned)
 }
 
-async function syncWrapper(any) {
+function liveForWrapper() {
+  const p = pocketsLib()
+  if (!p) return null
+  if (wrapperChecked && wrapperChecked.path === wrapperPath && !wrapperChecked.ok) return null
+  let active = null
+  try { active = profilesLib.activeProfile(root()) || null } catch { return null }
+  if (!active) return null
+  let mcp = null
+  try { mcp = typeof p.liveMcpSignIns === 'function' ? p.liveMcpSignIns() : 0 } catch { mcp = null }
+  if (mcp === null) { try { return chatPins.liveOf(root()) === active ? active : null } catch { return null } }
+  liveMcpSay(mcp)
+  return mcp > 0 ? null : active
+}
+
+let liveMcpSaid = null
+function liveMcpSay(n) {
+  const now = n > 0 ? 'mcp' : 'none'
+  if (liveMcpSaid === now || (liveMcpSaid === null && now === 'none')) { liveMcpSaid = now; return }
+  liveMcpSaid = now
+  if (now === 'mcp') {
+    log('pockets: new chats that aren\'t pinned run on the shared login, not in a login folder of their own: the active account\'s login holds ' +
+      'sign-ins to ' + n + ' MCP server' + (n === 1 ? '' : 's') + ', which a chat\'s own folder wouldn\'t have. Pinning or unpinning such a chat reopens it.')
+  } else log('pockets: the active account\'s login holds no MCP servers\' sign-ins now; new chats that aren\'t pinned get a login folder of their own again')
+}
+
+let wrapperChecked = null
+let wrapperChecking = null
+async function wrapperWorks() {
   if (!wrapperPath) return false
+  if (wrapperChecked && wrapperChecked.path === wrapperPath) return wrapperChecked.ok
+  if (wrapperChecking && wrapperChecking.path === wrapperPath) return wrapperChecking.p
+  const p = wrapperPath
+  const run = (async () => {
+    let r = null
+    try { r = await healthLib.selfTest(p, { timeoutMs: 5000 }) } catch (e) { r = { ok: false, reason: (e && e.message) || 'error' } }
+    const ok = !!(r && r.ok)
+    wrapperChecked = { path: p, ok, reason: (r && r.reason) || null }
+    if (!ok) log('pockets: chats that aren\'t pinned don\'t get a login folder of their own: the Switcher\'s wrapper didn\'t pass its self-test (' + ((r && r.reason) || 'no answer') + ')')
+    return ok
+  })()
+  wrapperChecking = { path: p, p: run }
+  try { return await run } finally { if (wrapperChecking && wrapperChecking.p === run) wrapperChecking = null }
+}
+
+async function syncWrapper(any, pinned) {
+  if (!wrapperPath) { syncTerminalPath(false); return false }
   const cfg = vscode.workspace.getConfiguration('claudeCode')
   const current = cfg.get('claudeProcessWrapper')
   const act = chatPins.wrapperAction(current, wrapperPath, any)
@@ -1870,12 +3681,48 @@ async function syncWrapper(any) {
     if (act === 'on') await cfg.update('claudeProcessWrapper', wrapperPath, vscode.ConfigurationTarget.Global)
     if (act === 'off') await cfg.update('claudeProcessWrapper', undefined, vscode.ConfigurationTarget.Global)
   } catch (e) { log('chat pins: wrapper setting: ' + (e && e.message)); return false }
-  if (act === 'foreign' && any && !foreignWrapperWarned) {
+  if (act === 'foreign' && any && pinned !== false && !foreignWrapperWarned) {
     foreignWrapperWarned = true
     notify('warn', 'Pins need Claude Code\'s "Claude Process Wrapper" setting, which is already set to ' +
       'another program, so pinned chats and folders run as the window\'s account. Clear that setting to use pins.')
   }
+  syncTerminalPath(act === 'on' || (act === 'keep' && chatPins.samePath(current, wrapperPath)))
   return act !== 'foreign'
+}
+
+let terminalPathKey = null
+let terminalBinMissAt = 0
+function syncTerminalPath(ours) {
+  const coll = extContext && extContext.environmentVariableCollection
+  if (!coll) return
+  let shim = null
+  if (ours && wrapperPath && pocketsLib()) {
+    try {
+      let bin = null
+      if (Date.now() - terminalBinMissAt > 10 * 60 * 1000) {
+        try { bin = claude.resolveBin() } catch { bin = null }
+        if (!bin) terminalBinMissAt = Date.now()
+      }
+      shim = terminalsLib.writeShim({ root: root(), wrapper: wrapperPath, claudeBin: bin, pinsFile: chatPins.wrapperFile(root()) })
+    } catch (e) { log('terminals: writing the claude shortcut: ' + (e && e.message)) }
+  }
+  const key = shim ? shim.dir + '|' + chatPins.wrapperFile(root()) + '|' + JSON.stringify(shim.env || {}) : ''
+  if (key === terminalPathKey) return
+  terminalPathKey = key
+  try {
+    coll.clear()
+    if (shim) {
+      try { coll.description = 'Switcher for Claude Code: claude typed here runs through the Switcher, so it can move between your accounts.' } catch {  }
+      const pathOpts = terminalsLib.pathOptions && terminalsLib.pathOptions(vscode.version, process.platform)
+      if (pathOpts) coll.prepend('PATH', shim.dir + path.delimiter, pathOpts)
+      else coll.prepend('PATH', shim.dir + path.delimiter)
+      coll.replace(chatPins.ENV, chatPins.wrapperFile(root()))
+      for (const [k, v] of Object.entries(shim.env || {})) coll.replace(k, v)
+      log('terminals: claude typed in a new VS Code terminal runs through the Switcher (' + shim.file + ')')
+    } else {
+      terminalsLib.removeShim(root())
+    }
+  } catch (e) { log('terminals: ' + (e && e.message)) }
 }
 
 function daysPhrase(expiresAt) {
@@ -1944,7 +3791,9 @@ function cleanupSigninDirs() {
 }
 
 async function signIn(purpose, name) {
+  warmUnlocks()
   const bin = signinBin()
+  log('sign-in: starting (' + purpose + ')' + (bin ? '' : ', but the Claude Code program was not found'))
   if (!bin) {
     notify('warn', 'Claude Code\'s program wasn\'t found, so the sign-in can\'t start. Install or update the Claude Code extension, then try again.')
     return null
@@ -2016,8 +3865,9 @@ function withIdentity(dir, email) {
 
 function newAccountName(label, email) {
   const from = String(label || String(email || '').split('@')[0] || 'account')
-  let base = from.toLowerCase().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 28).replace(/\.settings$/, '-settings') || 'account'
-  if (!store.validName(base)) base = 'account'
+  let base = from.toLowerCase().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 28)
+    .replace(/\.settings$/, '-settings').replace(/[.-]+$/, '') || 'account'
+  if (!store.safeName(base)) base = store.safeName(base + '-account') ? base + '-account' : 'account'
   const taken = (n) => profilesLib.exists(root(), n) || store.readRegistry(root()).accounts.some((a) => a.name === n)
   if (!taken(base)) return base
   for (let i = 2; i < 1000; i++) if (!taken(base + '-' + i)) return base + '-' + i
@@ -2034,7 +3884,7 @@ async function signInNewAccount() {
   if (!look) return
   const s = await signIn('add', null)
   if (!s) return
-  const who = { email: s.email, accountUuid: s.accountUuid }
+  const who = signInWho(s)
   const known = profilesLib.findSameAccount(root(), who, null)
   if (known) return alreadySaved(known, s, {})
   let name
@@ -2052,15 +3902,17 @@ async function signInNewAccount() {
 }
 
 async function addedNew(name) {
+  passesNow([name])
+  approveMovesSoon()
   const m = profilesLib.readMeta(root(), name) || {}
-  const offer = prefOf('askSecondLogin')
+  const offer = !oneLoginOn() && prefOf('askSecondLogin')
   const v = await ui.ask({ kind: 'confirm', art: 'success', title: 'Your account has been successfully added',
     facts: [['Email', m.email || 'unknown'], ['Organisation', m.org || 'Personal account'], ['Plan', profilesLib.planName(m.plan) || 'unknown'],
       ['Days left', daysPhrase(mainEndOf(name))]],
     sections: offer ? [{ title: 'Add a second login?', text: 'Switcher supports pinning individual chats and folders to specific accounts but this feature requires another login.' }] : [],
     check: offer ? { label: 'Don\'t ask again', checked: false } : null,
     buttons: offer ? ['No thank you', 'Add account for pinning'] : ['Done'], cancel: false })
-  if (v && v.checked === true) await setPref('askSecondLogin', false)
+  if (offer && v && v.checked === true) await setPref('askSecondLogin', false)
   if (v && v.value === 'Add account for pinning') return addPinning(name)
 }
 
@@ -2094,13 +3946,77 @@ async function alreadySaved(name, s, o) {
     title = 'Account signed in again'
     message = 'This account was already saved, but its login had ended. It\'s signed in again now, valid for ~' + daysPhrase(fresh) + '.'
   }
-  afterLoginChange()
-  const pinOk = pinningReady(name)
+  afterLoginChange([name])
+  const pinOk = pinningWorks(name)
   const v = await ui.ask({ kind: 'confirm', art: moved ? 'pin' : 'success', title, message: (o.intro ? o.intro + ' ' : '') + message, warning,
-    buttons: ['Add another account', pinOk ? 'Done' : 'Add account for pinning'], cancel: false })
+    buttons: ['Add another account', pinOk || oneLoginOn() ? 'Done' : 'Add account for pinning'], cancel: false })
   if (!v) return
   if (v.value === 'Add another account') return addAccount()
   if (v.value === 'Add account for pinning') return addPinning(name)
+}
+
+function oneLoginOn() { return !!pocketsLib() }
+
+const ONE_LOGIN_LOCK = 'one-login-round'
+const ONE_LOGIN_FIRST_MS = 60 * 1000
+const ONE_LOGIN_EVERY_MS = 10 * 60 * 1000
+
+async function oneLoginTick() {
+  if (!pocketsLib()) return
+  const release = locksLib.tryAcquire(root(), ONE_LOGIN_LOCK, 5 * 60 * 1000)
+  if (!release) return
+  let done = []
+  try {
+    done = await oneloginLib.round(root(), { afterMark: () => syncPins(), ready: (name) => passReady(name) })
+  } catch (e) { log('one login: ' + (e && e.message)); return } finally { release() }
+  let changed = false
+  for (const r of done) {
+    if (!r.ok) {
+      if (r.reason !== 'in-use' && r.reason !== 'locked' && r.reason !== 'busy' && r.reason !== 'no-pass') log('one login: "' + r.name + '" ' + r.action + ': ' + r.reason + (r.detail ? ' (' + r.detail + ')' : ''))
+      continue
+    }
+    changed = true
+    const label = labelOf(r.name)
+    const line = r.action === 'to-main'
+      ? label + '’s pinning login is its main login again, so you can switch to it. A sealed copy is in the archive.'
+      : r.action === 'retire'
+        ? label + '’s second login was sealed in the archive and taken out of use. Pinned chats use its one login now.'
+        : null
+    log('one login: "' + r.name + '" ' + r.action + (r.archived ? ', sealed in ' + r.archived : ''))
+    if (line) logAct({ kind: 'onelogin', line, accountLabel: label }, { key: 'onelogin:' + r.name + ':' + r.action + ':' + (r.archived || '') })
+  }
+  if (changed) { syncPins().catch(() => {}); postState() }
+}
+
+async function restoreArchivedFlow() {
+  for (;;) {
+    let list = []
+    try { list = oneloginLib.archived(root()) } catch (e) { notify('warn', 'The archive could not be read: ' + (e && e.message)); return }
+    if (!list.length) { notify('info', 'The archive holds no pinning logins.'); return }
+    const why = {
+      ended: 'ended',
+      'no-account': 'no saved account of that name',
+      'has-pinning': 'it has a pinning login now',
+      'is-main': 'it is the account’s main login now',
+    }
+    const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) }
+    const items = list.map((x) => ({
+      label: (x.restorable ? '$(pin) ' : '') + labelOf(x.name) + (x.email ? ' · ' + x.email : ''),
+      description: ['taken ' + when(x.takenAt), x.ended ? 'ended' : x.expiresAt ? daysPhrase(x.expiresAt) + ' left' : null,
+        x.restorable ? null : x.why === 'ended' ? null : 'can’t be put back: ' + (why[x.why] || x.why)].filter(Boolean).join('  ·  '),
+      name: x.name, x,
+    }))
+    const pick = await ui.pick(items, { placeHolder: 'Put back which pinning login?' })
+    if (!pick) return
+    if (!pick.x.restorable) { notify('info', 'That login can’t be put back: ' + (why[pick.x.why] || pick.x.why) + '.'); continue }
+    const [r] = await oneloginLib.restore(root(), [pick.x.id])
+    if (r && r.ok) {
+      log('one login: restored the pinning login of "' + pick.x.name + '" from ' + pick.x.id)
+      notify('info', labelOf(pick.x.name) + '’s pinning login is back.')
+      syncPins().catch(() => {}); postState()
+    } else notify('warn', 'It could not be put back: ' + ((r && (why[r.reason] || r.reason)) || 'unknown') + '.')
+    if (!oneloginLib.archived(root()).some((x) => x.restorable)) return
+  }
 }
 
 async function addPinning(nameArg, opts) {
@@ -2113,7 +4029,7 @@ async function addPinning(nameArg, opts) {
   }
   const s = await signIn('pinning', name)
   if (!s) return false
-  const who = { email: s.email, accountUuid: s.accountUuid }
+  const who = signInWho(s)
   const mine = profilesLib.savedWho(root(), name)
   if (!mine || profilesLib.sameAccount(mine, who)) {
     const mainEnd = mainEndOf(name)
@@ -2138,7 +4054,7 @@ async function addPinning(nameArg, opts) {
       buttons: o.midFlow ? ['Continue'] : ['Add another account', 'Done'], cancel: false })
     if (outlasts && (v ? v.checked !== false : true)) {
       const x = await loginsLib.exchange(root(), name, { active: name === profilesLib.activeProfile(root()) })
-      if (!x.ok) log('pinning: keeping main active: exchange said ' + x.reason)
+      if (!x.ok) log('pinning: keeping main active: exchange said ' + x.reason + (x.detail ? ' (' + x.detail + ')' : ''))
       afterLoginChange()
     }
     if (!o.midFlow && v && v.value === 'Add another account') addAccount().catch((e) => log('add: ' + (e && e.message)))
@@ -2168,8 +4084,114 @@ async function addPinning(nameArg, opts) {
 
 async function ensurePinning(name) {
   if (!profilesLib.exists(root(), name)) return false
-  if (pinningReady(name)) return true
+  if (pinningWorks(name) || passReadyNow(name)) return true
+  if (canMoveMain(name)) {
+    const label = labelOf(name)
+    const v = await ui.ask({ kind: 'confirm', art: 'pin', title: label + ' needs a pinning login',
+      message: 'Pinned chats and folders run on a login of their own. Use ' + label + '\'s login for pinning (then ' + label +
+        ' can\'t be the active account until you sign it in again), or add a second login for pinning with one more sign-in.',
+      buttons: ['Use this login for pinning', 'Add account for pinning'] })
+    if (!v || !v.value) return false
+    if (v.value === 'Use this login for pinning') return mainToPinningFlow(name, { midFlow: true, confirmed: true })
+  }
   return addPinning(name, { midFlow: true })
+}
+
+let moveVerifyMs
+const movingMain = new Set()
+
+function switchableAccounts(except) {
+  return inOrder(profilesLib.list(root()).filter((p) => p.name !== except && !p.needsLogin && p.pinningOnly !== true &&
+    !(typeof p.loginExpiresAt === 'number' && p.loginExpiresAt <= Date.now())))
+}
+
+function canMoveMain(name) {
+  const m = profilesLib.readMeta(root(), name) || {}
+  if (m.needsLogin || m.pinningOnly === true) return false
+  const end = mainEndOf(name)
+  if (typeof end === 'number' && end <= Date.now() + 3600e3) return false
+  return name !== profilesLib.activeProfile(root()) || switchableAccounts(name).length > 0
+}
+
+function moveRefusal(r) {
+  switch (r && r.reason) {
+    case 'in-use': return 'it is still the login Claude Code uses now (a chat wrote it back). Try again in a minute.'
+    case 'held': return 'its pinning login holds a login of another account.'
+    case 'ended': return 'it has ended or ends within the hour. Sign it in again first.'
+    case 'locked': return 'a renewal or a switch in another window was busy. Try again in a minute.'
+    case 'active': return 'it is the active account.'
+    case 'conflict': return 'it changed while it was moving. Try again.'
+    case 'no-main': return 'there is no saved login to move. Sign it in again first.'
+    case 'busy': return 'a session start or a renewal of it hasn\'t finished saving yet. Try again in a minute.'
+    default: return String((r && r.detail) || 'something went wrong').replace(/\.?$/, '.') + ' It is checked again the next time VS Code starts.'
+  }
+}
+
+async function mainToPinningFlow(nameArg, opts) {
+  const o = opts || {}
+  const name = typeof nameArg === 'string' && profilesLib.exists(root(), nameArg) ? nameArg : null
+  if (!name || movingMain.has(name)) return false
+  if (pinningWorks(name) || (o.midFlow && passReadyNow(name))) return true
+  const label = labelOf(name)
+  const meta = profilesLib.readMeta(root(), name) || {}
+  if (meta.needsLogin) {
+    notify('warn', label + '\'s login has ended, so it can\'t be used for pinning. Sign it in again first.', 'Sign in again')
+      .then((c) => { if (c) relogin(name) }, () => {})
+    return false
+  }
+  let to = null
+  if (name === profilesLib.activeProfile(root())) {
+    const others = switchableAccounts(name)
+    if (!others.length) {
+      const v = await ui.ask({ kind: 'confirm', art: 'warn', title: label + ' is the active account',
+        message: label + ' is the account Claude Code uses now, and there is no other account to switch to, so its login can\'t move to pinning. ' +
+          'Add a second login for pinning instead, with one more sign-in.',
+        buttons: ['Add account for pinning'] })
+      if (v && v.value === 'Add account for pinning') return addPinning(name, { midFlow: !!o.midFlow })
+      return false
+    }
+    const rows = snapshotRows().filter((r) => others.some((p) => p.name === r.name))
+    const best = rows.length ? trackerLib.mostRoom(rows) : null
+    to = best ? best.name : others[0].name
+  }
+  if (!o.confirmed || to) {
+    const v = await ui.ask({ kind: 'confirm', art: 'pin', title: 'Use this login for pinning?',
+      message: label + '\'s login moves to pinning: chats and folders can be pinned to it without a second sign-in. ' +
+        label + ' can\'t be the active account until you sign it in again.' +
+        (to ? ' It is the active account now, so chats that aren\'t pinned switch to ' + labelOf(to) + ' first.' : ''),
+      buttons: ['Use for pinning'] })
+    if (!v || v.value !== 'Use for pinning') return false
+  }
+  if (to && !(await confirmOrgSwitch(to))) return false
+  movingMain.add(name)
+  try {
+    if (to) {
+      await switchTo(to, { quiet: true, by: 'command' })
+      if (profilesLib.activeProfile(root()) !== to) {
+        notify('warn', label + '\'s login wasn\'t moved: the switch to ' + labelOf(to) + ' didn\'t finish.')
+        return false
+      }
+      await new Promise((res) => setTimeout(res, moveVerifyMs === undefined ? loginsLib.VERIFY_DELAY_MS : moveVerifyMs))
+    }
+    let r
+    try {
+      r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Moving ' + label + '\'s login to pinning...' },
+        () => loginsLib.mainToPinning(root(), name, { active: name === profilesLib.activeProfile(root()), verifyDelayMs: moveVerifyMs }))
+    } catch (e) { r = { ok: false, reason: 'error', detail: e && e.message } }
+    afterLoginChange()
+    if (!r || !r.ok) {
+      if (r && (r.reason === 'has-pinning' || r.reason === 'pinning-only')) return pinningReady(name)
+      log('main to pinning for "' + name + '": ' + ((r && r.reason) || 'unknown') + (r && r.detail ? ' (' + r.detail + ')' : ''))
+      notify('warn', label + '\'s login wasn\'t moved: ' + moveRefusal(r))
+      return false
+    }
+    log('main login of "' + name + '" moved to pinning')
+    if (!o.midFlow) {
+      notify('info', label + ' is now used for pinning only. Chats and folders pinned to it run on its login for about ' +
+        daysPhrase(r.pinning && r.pinning.expiresAt) + '. Sign it in again to switch to it.')
+    }
+    return true
+  } finally { movingMain.delete(name) }
 }
 
 async function relogin(nameArg, which) {
@@ -2180,7 +4202,7 @@ async function relogin(nameArg, which) {
   const s = await signIn('relogin', name)
   if (!s) return
   const mine = profilesLib.savedWho(root(), name)
-  const who = { email: s.email, accountUuid: s.accountUuid }
+  const who = signInWho(s)
   if (mine && !profilesLib.sameAccount(mine, who)) {
     const known = profilesLib.findSameAccount(root(), who, null)
     const v = await ui.ask({ kind: 'confirm', art: 'warn', title: 'That\'s a different account',
@@ -2192,6 +4214,9 @@ async function relogin(nameArg, which) {
       try {
         b = newAccountName(null, s.email)
         profilesLib.importFromDir(root(), b, s.dir, { move: true, confirmedEmail: s.email })
+      } catch (e) {
+        notify('warn', 'The account couldn\'t be added: ' + (e && e.message))
+        return
       } finally { dropSigninDir(s.dir) }
       editAccount(b, labelFromEmail(s.email))
       refreshAll()
@@ -2201,24 +4226,412 @@ async function relogin(nameArg, which) {
     if (v && v.value === 'Try again') return relogin(name)
     return
   }
-  const prevEnd = mainEndOf(name)
-  const pin = pinningOf(name)
-  const keepOld = usesPinning(name) && typeof prevEnd === 'number' && prevEnd > Date.now() && (!pin || pin.expiresAt <= Date.now() || prevEnd > pin.expiresAt)
   let r
+  let prevEnd
   try {
-    if (keepOld) await clearHeldFirst(name)
-    r = await loginsLib.adoptNewLogin(root(), name, s.dir, { mode: keepOld ? 'main-keep-old-for-pinning' : 'main-only', confirmedEmail: s.email })
+    ({ r, prevEnd } = await adoptSignedIn(name, s.dir, s.email))
   } finally { dropSigninDir(s.dir) }
   if (!r || !r.ok) { notify('warn', labelOf(name) + ' couldn\'t be signed in again (' + ((r && r.reason) || 'unknown') + '). Try again.'); return }
-  afterLoginChange()
   const moved = r.kept === 'old-main'
   notify('info', labelOf(name) + ' is signed in again. Its main login is good for about ' + daysPhrase(r.main && r.main.expiresAt) + ' now.' +
     (moved ? ' Its previous login now keeps its pinned chats and folders going for about ' + daysPhrase(prevEnd) + '.' : ''))
 }
 
-function afterLoginChange() {
+async function adoptSignedIn(name, dir, email) {
+  const prevEnd = mainEndOf(name)
+  const pin = pinningOf(name)
+  const keepOld = usesPinning(name) && typeof prevEnd === 'number' && prevEnd > Date.now() && (!pin || pin.expiresAt <= Date.now() || prevEnd > pin.expiresAt)
+  if (keepOld) await clearHeldFirst(name)
+  const r = await loginsLib.adoptNewLogin(root(), name, dir, { mode: keepOld ? 'main-keep-old-for-pinning' : 'main-only', confirmedEmail: email })
+  if (r && r.ok) afterLoginChange([name])
+  return { r, prevEnd }
+}
+
+function afterLoginChange(names) {
+  passesNow(names)
+  approveMovesSoon()
   repin()
   scheduleLoginWatch()
+}
+
+function passesNow(names) {
+  if (!pocketsLib()) return Promise.resolve()
+  let all = []
+  try { all = accountNames() } catch {  }
+  const missing = all.filter((n) => !fs.existsSync(path.join(root(), 'pinning', '.passes', n + '.json')))
+  return refillPockets([...(Array.isArray(names) ? names : []), ...missing].filter((n) => profilesLib.exists(root(), n)))
+}
+
+let approveMovesModule
+function approveMovesLib() {
+  if (approveMovesModule === undefined) { try { approveMovesModule = require('./lib/approvemoves') } catch { approveMovesModule = null } }
+  return approveMovesModule
+}
+const APPROVE_MOVES_LOCK = 'approve-moves'
+let approveMovesTimer = null
+
+function approveIds() {
+  const am = approveMovesLib()
+  const out = new Map()
+  if (am) for (const n of accountNames()) { const id = am.idOf(root(), n); if (id) out.set(n, id) }
+  return out
+}
+
+function approveMovesSoon() {
+  if (approveMovesTimer) return
+  approveMovesTimer = setTimeout(() => { approveMovesTimer = null; approveMovesSync().catch((e) => log('approved moves: ' + (e && e.message))) }, 1000)
+}
+
+async function approveMovesSync() {
+  const am = approveMovesLib()
+  if (!am) return null
+  let release = null
+  try { release = locksLib.tryAcquire(root(), APPROVE_MOVES_LOCK, 60 * 1000) } catch (e) { log('approved moves: ' + (e && e.message)) }
+  if (!release) { approveMovesSoon(); return null }
+  try {
+    const r = await am.sync(root(), { on: prefOf('approveMoves'), ids: [...approveIds().values()], log })
+    if (r.written) log('approved moves: ' + r.added.length + ' pair(s) added, ' + r.removed.length + ' taken away')
+    return r
+  } finally { release() }
+}
+
+const MOVES_AT_START_MS = 6000
+
+const MOVES_TOLD_KEY = 'claudeswitcher.unapprovedMovesTold'
+
+function tellUnapprovedMoves(froms, to) {
+  const am = approveMovesLib()
+  if (!am || prefOf('approveMoves')) return
+  const ids = approveIds()
+  const told = extContext && extContext.globalState ? extContext.globalState.get(MOVES_TOLD_KEY) || [] : []
+  const fresh = []
+  for (const from of new Set((froms || []).filter((f) => f && f !== to))) {
+    const k = am.pairKey(ids.get(from), ids.get(to))
+    if (!k || told.includes(k) || fresh.includes(k) || am.approvedNow().has(k)) continue
+    fresh.push(k)
+  }
+  if (!fresh.length) return
+  if (extContext && extContext.globalState) extContext.globalState.update(MOVES_TOLD_KEY, [...told, ...fresh].slice(-200))
+  log('approved moves: told that Claude Code may stop a chat moved to "' + to + '"')
+  notify('info', 'A chat moved to "' + labelOf(to) + '". Claude Code may stop it there ("Nothing was sent" in the VS Code panel). ' +
+    'Allow without asking lets chats move between your accounts.', 'Allow without asking').then((c) => {
+    if (c === 'Allow without asking') return setPref('approveMoves', true).then(() => approveMovesSoon())
+  }, () => {})
+}
+
+const POCKETS_FRESH_LOCK = 'pockets-fresh'
+const POCKETS_FRESH_MS = 60 * 1000
+const POCKETS_FRESH_STALE_MS = 2 * 60 * 1000
+let pocketsFreshRelease = null
+let pocketsFreshBusy = false
+
+async function refillPockets(names) {
+  const p = pocketsLib()
+  if (!p || typeof p.refill !== 'function') return
+  for (const name of [...new Set((names || []).filter(Boolean))]) {
+    try {
+      const r = await p.refill(root(), name, { log: (m) => log('pockets: ' + m) })
+      if (r && r.fullLogin && r.fullLogin.length) pocketSignInsSoon()
+    } catch (e) { log('pockets: refilling "' + name + '": ' + (e && e.message)) }
+  }
+}
+
+async function followLiveNow(why, sync) {
+  const p = pocketsLib()
+  if (!p || typeof p.followLive !== 'function') return null
+  if (sync) await syncPins().catch((e) => log('pins: ' + (e && e.message)))
+  await settlePinnedPockets()
+  let r = null
+  try { r = await p.followLive(root(), { log: (m) => log('pockets: ' + m), skip: pinnedPocketIds() }) } catch (e) { log('pockets: following the live account: ' + (e && e.message)); return null }
+  logFollow(r, why)
+  syncTerminalChats(why ? 'account switch' : 'following the live account')
+  if (r && r.fullLogin && r.fullLogin.length) pocketSignInsSoon()
+  return r
+}
+
+let followLogged = ''
+function logFollow(r, why) {
+  if (!r || !r.active) return
+  const chats = (n) => n + (n === 1 ? ' login folder of a chat that isn\'t pinned' : ' login folders of chats that aren\'t pinned')
+  const lines = []
+  if (r.moved && r.moved.length) lines.push(chats(r.moved.length) + ' moved to "' + r.active + '"' + (why ? ' after ' + why : '') + ', without restarting')
+  if (r.failed && r.failed.length) lines.push(chats(r.failed.length) + ' couldn\'t be moved to "' + r.active + '" just now; tried again in the next round')
+  if (r.notReady && r.notReady.length) lines.push(chats(r.notReady.length) + ' stay on the account before until "' + r.active + '" has a pass lasting 15 minutes')
+  if (r.busy) lines.push('moving the chats that aren\'t pinned waits for "' + r.active + '" (busy in another window); tried again in the next round')
+  if (r.fullLogin && r.fullLogin.length) lines.push(chats(r.fullLogin.length) + ' had been signed in from inside the chat; that login was copied out to be saved, and the chat runs on "' + r.active + '"')
+  const text = lines.join('; ')
+  if (!text || (!(r.moved && r.moved.length) && text === followLogged)) return
+  followLogged = text
+  log('pockets: ' + text)
+}
+
+function liveLineDue() {
+  const live = liveForWrapper()
+  try {
+    const has = chatPins.liveOf(root())
+    if (!live) return !!has
+    return has !== live && passReady(live)
+  } catch { return false }
+}
+
+const POCKET_SIGNINS_LOCK = 'pocket-signins'
+const POCKET_SIGNIN_LOOK_MS = 3 * 60 * 1000
+let pocketSignInsBusy = false
+let pocketSignInsTimer = null
+const pocketSignInsLogged = new Map()
+
+function pocketSignInsSoon() {
+  if (pocketSignInsTimer) return
+  pocketSignInsTimer = setTimeout(() => { pocketSignInsTimer = null; pocketSignInsNow().catch(() => {}) }, 200)
+}
+
+async function pocketSignInsNow(ids, later) {
+  const p = pocketsLib()
+  if (!p || typeof p.rescueAll !== 'function' || typeof p.signIns !== 'function' || pocketSignInsBusy) return null
+  let release = null
+  try { release = locksLib.tryAcquire(root(), POCKET_SIGNINS_LOCK, 2 * 60 * 1000) } catch (e) { log('pockets: ' + (e && e.message)) }
+  if (!release) { if (pocketSignInsAgain) pocketSignInsRetry(); return null }
+  pocketSignInsBusy = true
+  try {
+    const r = await p.rescueAll(root(), { ids, log: (m) => log('pockets: ' + m) })
+    const toTake = (x) => !(x.note && (x.note.told || (x.note.asked && !x.note.confirmed && !askAgainHere(x.key, x.note))))
+    if (later) { if ((r && r.rescued && r.rescued.length) || p.signIns(root()).some(toTake)) pocketSignInsSoon(); return r }
+    pocketSignInsAgain = false
+    for (const s of p.signIns(root())) {
+      try { await takePocketSignIn(p, s) } catch (e) { pocketSignInLog(s.key, 'taking it: ' + (e && e.message)) }
+    }
+    return r
+  } catch (e) {
+    log('pockets: sign-ins inside chats: ' + (e && e.message))
+    return null
+  } finally {
+    pocketSignInsBusy = false
+    release()
+    if (pocketSignInsAgain) pocketSignInsRetry()
+  }
+}
+
+let pocketSignInsAgain = false
+function pocketSignInsRetry() { setTimeout(() => pocketSignInsSoon(), 1000) }
+
+function pocketSignInLog(key, text) {
+  if (pocketSignInsLogged.get(key) === text) return
+  pocketSignInsLogged.set(key, text)
+  log('pockets: the sign-in inside a chat kept as ' + key + ': ' + text)
+}
+
+function pocketChatWhere(note) {
+  const p = pocketsLib()
+  let st
+  try { st = note && p && typeof p.recordState === 'function' ? p.recordState(root(), note.pocket) : undefined } catch { st = undefined }
+  if (!st) return ''
+  if (st.follow) {
+    const live = profilesLib.activeProfile(root())
+    return live ? ' That chat isn\'t pinned, so it runs on ' + labelOf(live) + ', the active account.' : ''
+  }
+  return st.account ? ' That chat stays on ' + labelOf(st.account) + ', the account it is pinned to.' : ''
+}
+
+const pocketSignInsAsking = new Set()
+function askPocketSignIn(p, s, email, name) {
+  if (pocketSignInsAsking.has(s.key)) return
+  pocketSignInsAsking.add(s.key)
+  pocketSignInsAskedHere.add(s.key)
+  const again = s.note && s.note.asked === true
+  const askedAs = name || ''
+  p.markSignIn(root(), s.key, { asked: true, askedAs, confirmed: false, askedAt: Date.now(), askedBy: process.pid, answer: null })
+  pocketSignInLog(s.key, 'who signed in was read from ~/.claude.json, not from a saved login: asked ' + (again ? 'again' : 'before saving it'))
+  const shown = email || 'an account the Switcher can\'t name'
+  const text = name
+    ? 'A chat was signed in from inside it as ' + shown + '. Save it as ' + labelOf(name) + '\'s new login?'
+    : 'A chat was signed in from inside it as ' + shown + ', an account not saved here. Save it as a new account?'
+  notify('info', text, 'Save', 'Not now', ...(again ? ['Remove'] : [])).then(async (c) => {
+    pocketSignInsAsking.delete(s.key)
+    if (c === 'Remove') {
+      const sure = await notify('warn', 'Remove the sign-in as ' + shown + ' made inside a chat? Its login is deleted from this PC. The chat keeps running.', { modal: true }, 'Remove')
+      if (sure === 'Remove') {
+        p.dropSignIn(root(), s.key)
+        pocketSignInLog(s.key, 'removed, as the person chose')
+        return
+      }
+    }
+    if (c !== 'Save') {
+      p.markSignIn(root(), s.key, { answer: c ? 'not-now' : 'none' })
+      pocketSignInLog(s.key, 'not saved (' + (c ? 'Not now' : 'no answer') + '); the login is kept there, not used, and asked about again in the next window that starts')
+      return
+    }
+    p.markSignIn(root(), s.key, { confirmed: true })
+    pocketSignInsAgain = true
+    pocketSignInsSoon()
+  }, () => { pocketSignInsAsking.delete(s.key) })
+}
+
+let windowStartedAt = Date.now()
+const pocketSignInsAskedHere = new Set()
+
+function askAgainHere(key, note) {
+  if (!note || note.asked !== true || note.confirmed === true || pocketSignInsAskedHere.has(key)) return false
+  if (typeof note.askedAt === 'number' && note.askedAt >= windowStartedAt) return false
+  const by = Number(note.askedBy)
+  if (!note.answer && Number.isInteger(by) && by > 0 && by !== process.pid && fsx.pidAlive(by)) return false
+  return true
+}
+
+function pocketSignInsAtStart() {
+  windowStartedAt = Date.now()
+  pocketSignInsAskedHere.clear()
+  const p = pocketsLib()
+  if (!p || typeof p.signIns !== 'function') return
+  try { if (p.signIns(root()).some((x) => askAgainHere(x.key, x.note))) pocketSignInsSoon() } catch (e) { log('pockets: ' + (e && e.message)) }
+}
+
+async function takePocketSignIn(p, s) {
+  const note = s.note || {}
+  let oa = s.oauthAccount
+  let owner = typeof note.owner === 'string' ? note.owner : null
+  if (!oa && note.told) return
+  if (!oa && typeof p.identifySignIn === 'function') {
+    const got = p.identifySignIn(root(), s.key)
+    if (got) { oa = got.oauthAccount; owner = got.owner || null }
+  }
+  if (!oa) {
+    if (Date.now() - (typeof note.changedAt === 'number' ? note.changedAt : note.at || 0) < POCKET_SIGNIN_LOOK_MS) return
+    p.markSignIn(root(), s.key, { told: true })
+    pocketSignInLog(s.key, 'who signed in couldn\'t be told; the login is kept there, not used')
+    notify('warn', 'A chat was signed in from inside the chat, but the Switcher couldn\'t tell which account it was. ' +
+      'That login is kept safe and isn\'t used. To use that account here, add it with Add Account.', 'Add Account')
+      .then((c) => { if (c === 'Add Account') addAccount() }, () => {})
+    return
+  }
+  const who = { accountUuid: oa.accountUuid || null, email: oa.emailAddress || null, orgUuid: oa.organizationUuid || null }
+  if (owner && !profilesLib.exists(root(), owner)) owner = null
+  const name = owner || profilesLib.findSameAccount(root(), who, null)
+  const account = note.account
+  if (!owner && !(note.confirmed === true && note.askedAs === (name || ''))) {
+    if (!(note.asked === true && note.askedAs === (name || '')) || askAgainHere(s.key, note)) askPocketSignIn(p, s, who.email, name)
+    return
+  }
+  if (name) {
+    if (note.how === 'owner' && typeof p.signInHeld === 'function' && p.signInHeld(root(), s.key, name)) {
+      p.dropSignIn(root(), s.key)
+      pocketSignInLog(s.key, 'the login "' + name + '" holds already; dropped')
+    } else {
+      const { r } = await adoptSignedIn(name, s.dir, who.email)
+      if (r && !r.ok && r.reason === 'no-login') { p.dropSignIn(root(), s.key); return }
+      if (!r || !r.ok) { pocketSignInLog(s.key, 'saving it as "' + name + '"\'s new login: ' + ((r && r.reason) || 'unknown') + '; tried again in the next round'); return }
+      p.dropSignIn(root(), s.key)
+      log('pockets: "' + name + '" was signed in again from inside a chat; its new login is saved')
+      notify('info', labelOf(name) + ' was signed in again from inside a chat. Its new login is saved.' + pocketChatWhere(note))
+    }
+  } else {
+    let added
+    try {
+      added = newAccountName(null, who.email)
+      profilesLib.importFromDir(root(), added, s.dir, { move: true, confirmedEmail: who.email })
+    } catch (e) { pocketSignInLog(s.key, 'adding it as an account: ' + (e && e.message) + '; tried again in the next round'); return }
+    p.dropSignIn(root(), s.key)
+    editAccount(added, labelFromEmail(who.email))
+    log('pockets: a chat was signed in from inside the chat as an account not saved yet; added as "' + added + '"')
+    afterLoginChange([added])
+    refreshAll()
+    notify('info', 'A chat was signed in from inside the chat as ' + (who.email || 'an account not saved here') + '. It\'s added as ' + labelOf(added) + '.' + pocketChatWhere(note))
+  }
+  await refillPockets([account])
+  await followLiveNow(null, false)
+}
+
+const tooLongTold = new Set()
+function tellTooLong(name) {
+  if (tooLongTold.has(name)) return
+  tooLongTold.add(name)
+  log('pockets: the login of "' + name + '" is too large for the macOS Keychain to take from the Switcher; it is left to Claude Code to renew')
+  notify('warn', 'The login of "' + name + '" is too large for the Keychain on this Mac to take from the Switcher (it carries sign-ins to MCP servers). ' +
+    'The Switcher leaves renewing it to Claude Code. Signing out of MCP servers you no longer use (/mcp in Claude Code) makes it smaller.')
+}
+
+function holdsLock(key) {
+  const j = fsx.readJsonLoose(locksLib.lockPath(root(), key), null)
+  return !!j && j.pid === process.pid
+}
+
+function warmUnlocks() {
+  try { require('./lib/dpapi').warm() } catch {  }
+}
+
+async function warmRecordFacts() {
+  try {
+    if (!profilesLib.factsStale(root())) return
+    await require('./lib/dpapi').ready()
+    profilesLib.refreshFacts(root())
+  } catch {  }
+}
+
+async function pocketsFreshTick() {
+  const p = pocketsLib()
+  if (!p || typeof p.keepFresh !== 'function' || pocketsFreshBusy) return null
+  if (pocketsFreshRelease && !holdsLock(POCKETS_FRESH_LOCK)) { pocketsFreshRelease(); pocketsFreshRelease = null }
+  if (!pocketsFreshRelease) {
+    const older = sharedJobOlder(POCKETS_FRESH_LOCK)
+    try {
+      pocketsFreshRelease = older
+        ? locksLib.takeOverIf(root(), POCKETS_FRESH_LOCK, POCKETS_FRESH_STALE_MS, (h) => sharedJobOlderOf(h) !== null, sharedJobExtra())
+        : locksLib.tryAcquire(root(), POCKETS_FRESH_LOCK, POCKETS_FRESH_STALE_MS, sharedJobExtra())
+    } catch (e) { log('pockets: ' + (e && e.message)) }
+    if (older && pocketsFreshRelease) log('pockets: the window on build ' + older + ' kept passes fresh; this window (' + version + ') takes it over')
+    if (!pocketsFreshRelease) { sharedJobNewer(POCKETS_FRESH_LOCK); return null }
+    sharedJobMark(POCKETS_FRESH_LOCK)
+  }
+  pocketsFreshBusy = true
+  try {
+    await warmRecordFacts()
+    await pocketSignInsNow(undefined, true)
+    await settlePinnedPockets()
+    const rows = await p.keepFresh(root(), { log: (m) => log('pockets: ' + m), skip: pinnedPocketIds() })
+    if ((Array.isArray(rows) && rows.some((r) => r && r.fullLogin && r.fullLogin.length)) || (rows && rows.follow && rows.follow.fullLogin && rows.follow.fullLogin.length)) pocketSignInsSoon()
+    for (const r of Array.isArray(rows) ? rows : []) if (r && r.skipped === 'too-long') tellTooLong(r.account)
+    logFollow(rows && rows.follow, null)
+    if (Array.isArray(rows) && (rows.some((r) => r && r.passLine === 'fixed') || liveLineDue())) await syncPins().catch(() => {})
+    return rows
+  } catch (e) {
+    log('pockets: keeping passes fresh: ' + (e && e.message))
+    return null
+  } finally {
+    pocketsFreshBusy = false
+  }
+}
+
+const buildFileOf = (key) => locksLib.lockPath(root(), key) + '.build'
+const sharedJobExtra = () => ({ build: version || null, shared: 1 })
+
+function sharedJobMark(key) {
+  try { fsx.writeFileAtomic(buildFileOf(key), JSON.stringify({ pid: process.pid, build: version || null })) } catch (e) { log('shared job: ' + (e && e.message)) }
+}
+
+function sharedJobOlderOf(h) {
+  if (!version || !h || h.pid === process.pid) return null
+  if (h.shared === undefined) return '(older)'
+  if (typeof h.build !== 'string' || !h.build) return null
+  return updatesLib.compare(h.build, version) < 0 ? h.build : null
+}
+
+function sharedJobOlder(key) { return sharedJobOlderOf(locksLib.holderOf(root(), key)) }
+
+let reloadToldFor = null
+function sharedJobNewer(key) {
+  const lock = locksLib.holderOf(root(), key)
+  const side = fsx.readJsonLoose(buildFileOf(key), null)
+  const b = lock && lock.shared !== undefined ? { pid: lock.pid, build: lock.build } : side
+  if (!version || reloadToldFor || !lock || !b || b.pid !== lock.pid || !b.build || updatesLib.compare(b.build, version) <= 0) return
+  reloadToldFor = b.build
+  log('shared job: a window on build ' + b.build + ' runs ' + key + '; this window is on ' + version)
+  notify('info', 'The Switcher was updated to ' + b.build + ' in another window. This window keeps running the older version until it ' +
+    'next opens; nothing needs doing now.', 'Reload when ready').then((c) => {
+    if (c === 'Reload when ready') return vscode.commands.executeCommand('workbench.action.reloadWindow')
+  }, () => {})
+}
+
+function pocketsFreshStop() {
+  if (pocketsFreshRelease) { pocketsFreshRelease(); pocketsFreshRelease = null }
 }
 
 const LOGIN_WATCH_MS = 5 * 60 * 1000
@@ -2278,8 +4691,9 @@ function accountBusy(name, busy) {
 }
 
 function loginPairs() {
+  const active = profilesLib.activeProfile(root())
   return profilesLib.list(root()).map((p) => {
-    const end = mainEndOf(p.name)
+    const end = loginExpiryOf(p.name, null, p.name === active)
     return { name: p.name, main: typeof end === 'number' ? { expiresAt: end } : null, pinning: pinningOf(p.name) }
   })
 }
@@ -2316,7 +4730,7 @@ async function lastDayExchange(name) {
   const mainEnd = mainEndOf(name)
   if (typeof mainEnd === 'number' && mainEnd <= Date.now()) return pinningTakesOver(name, active)
   const x = await loginsLib.exchange(root(), name, { active })
-  if (!x.ok) { log('last-day exchange for "' + name + '": ' + x.reason); return }
+  if (!x.ok) { log('last-day exchange for "' + name + '": ' + x.reason + (x.detail ? ' (' + x.detail + ')' : '')); return }
   log('last-day exchange for "' + name + '"')
   logAct({ kind: 'lastday', accountLabel: labelOf(name) }, { key: 'lastday:' + name + ':' + x.pinning.expiresAt })
   try {
@@ -2351,7 +4765,7 @@ function remindAll() {
   try { st = loginsLib.readReminderState(root()) } catch (e) { log('reminders: ' + (e && e.message)); return }
   const pinned = (n) => Object.values(store.getPins(root())).includes(n) || chatPins.read(root()).some((p) => p.name === n)
   const due = loginsLib.dueReminders({ now: Date.now(), accounts: loginPairs(), state: st })
-    .filter((r) => !remindersOpen.has(r.key) && (r.which === 'main' || pinned(r.name)))
+    .filter((r) => !remindersOpen.has(r.key) && (r.which === 'main' || (!oneLoginOn() && pinned(r.name))))
     .filter((r) => !(r.which === 'main' && r.kind === 'expired' && endsNoted.has(r.name + '|main|' + mainEndOf(r.name))))
   if (!due.length) return
   for (const r of due) st = loginsLib.answerReminder(st, r, { notNow: true })
@@ -2447,12 +4861,42 @@ async function loginChangeTick() {
   if (loginChangeRunning) return
   loginChangeRunning = true
   try {
-    if (loginStoreChanged('', null)) await claudeLoginCheck()
-    for (const name of loginsLib.names(root())) {
-      if (loginStoreChanged(name, loginsLib.dirFor(root(), name))) await pinnedLoginCheck(name)
+    if (loginStoreChanged('', null)) {
+      try { await claudeLoginCheck(); loginLookFailed.delete('') } catch (e) { loginStamps.delete(''); loginLookFailedLog('', '/login: ', e) }
+      const now = profilesLib.activeProfile(root())
+      await refillPockets([now, lastActive && lastActive !== now ? lastActive : null])
+      if (now) await followLiveNow(lastActive && lastActive !== now ? 'the switch to ' + labelOf(now) : null, now !== lastActive || chatPins.liveOf(root()) !== now || liveLineDue())
     }
+    for (const name of loginsLib.names(root())) {
+      if (!loginStoreChanged(name, loginsLib.dirFor(root(), name))) continue
+      try { await pinnedLoginCheck(name); loginLookFailed.delete(name) } catch (e) { loginStamps.delete(name); loginLookFailedLog(name, 'pinning login of "' + name + '": ', e) }
+    }
+    const signedIn = await pocketSignInsLook()
+    if (signedIn.length) await pocketSignInsNow(signedIn, true)
+    try {
+      const r = profilesLib.putBackIdentity(root())
+      if (r) log(switchLib.identityPutBackLine(r))
+      if (r && r.inPlace) log(fsx.inPlaceLine('~/.claude.json', r.copy))
+    } catch (e) { log('putting the live account back in ~/.claude.json: ' + fsx.tildeIn(e && e.message)) }
     lastActive = profilesLib.activeProfile(root())
   } finally { loginChangeRunning = false }
+}
+
+async function pocketSignInsLook() {
+  const p = pocketsLib()
+  if (!p) return []
+  try {
+    if (typeof p.lookForSignInsAsync === 'function') return await p.lookForSignInsAsync(root())
+    return typeof p.lookForSignIns === 'function' ? p.lookForSignIns(root()) : []
+  } catch (e) { log('pockets: looking for sign-ins inside chats: ' + (e && e.message)); return [] }
+}
+
+const loginLookFailed = new Map()
+function loginLookFailedLog(key, prefix, e) {
+  const msg = (e && e.message) || String(e)
+  if (loginLookFailed.get(key) === msg) return
+  loginLookFailed.set(key, msg)
+  log(prefix + msg + '; looked at again next time')
 }
 
 function lockAccount(name) {
@@ -2460,14 +4904,44 @@ function lockAccount(name) {
 }
 const heldLock = async () => () => {}
 
+function writtenBackCheck() {
+  let w
+  try { w = loginsLib.writtenBackOf(root()) } catch (e) {
+    log('/login: the live login could not be read (' + (e && e.message) + '); next time')
+    loginStamps.delete('')
+    return true
+  }
+  if (!w) return false
+  log('/login: the live login is the pinning login of "' + w.name + '", written back by a chat; not saved as any account\'s main login')
+  if (!loginsLib.firstToTell(root(), w.key)) return true
+  const x = labelOf(w.name)
+  const signIn = 'Sign in ' + x + ' for pinning'
+  notify('warn', writtenBackText(x, w.who && w.who !== w.name ? labelOf(w.who) : null), signIn)
+    .then((p) => { if (p === signIn) addPinning(w.name) }, () => {})
+  return true
+}
+
+function writtenBackText(x, active) {
+  return 'A chat still on ' + x + '\'s pinning login renewed it and wrote it over Claude Code\'s login, so chats may be signed out ' +
+    'until you set it right: choose Sign in ' + x + ' for pinning, and run /login once as ' +
+    (active || 'the account you want them on') + ' in a chat that isn\'t pinned. Switcher changed nothing.'
+}
+
 async function claudeLoginCheck() {
   let snap = profilesLib.liveSnapshot()
   const end = profilesLib.loginExpiresAt(snap.credentials)
   if (!snap.refreshToken || !end) return
+  if (writtenBackCheck()) return
   const name = profilesLib.findSameAccount(root(), snap, null)
   if (!name) { refreshAll(); return }
   const savedEnd = profilesLib.readMeta(root(), name).loginExpiresAt
+  const pinNow = profilesLib.pinningOnly(root(), name) ? pinningOf(name) : null
+  if (pinNow && typeof pinNow.expiresAt === 'number' && Math.abs(end - pinNow.expiresAt) <= loginsLib.WRITTEN_BACK_SLACK_MS) {
+    log('/login: the live login is the pinning login of "' + name + '" (pinning only); not kept as its main login')
+    return
+  }
   if (typeof savedEnd === 'number' && (end <= savedEnd || loginsLib.sameLoginEnd(end, savedEnd))) return
+  if (!lineBelieved(name, snap)) return
   const release = await lockAccount(name)
   if (!release) { log('/login: "' + name + '" is locked; next time'); loginStamps.delete(''); return }
   let prevEnd = null
@@ -2475,6 +4949,7 @@ async function claudeLoginCheck() {
   try {
     snap = profilesLib.liveSnapshot()
     if (profilesLib.findSameAccount(root(), snap, null) !== name) return
+    if (!lineBelieved(name, snap)) return
     const newEnd = profilesLib.loginExpiresAt(snap.credentials)
     const old = profilesLib.readPayload(root(), name)
     const prev = old && old.credentials
@@ -2495,18 +4970,27 @@ async function claudeLoginCheck() {
       profilesLib.writeMeta(root(), name, pm)
     } catch {  }
     if (keepOld) {
-      const r = await loginsLib.setPinningLogin(root(), name, prev, (old.identity && old.identity.oauthAccount) || null, { lock: heldLock, signedInAt: oldSignedInAt })
+      const r = await loginsLib.setPinningLogin(root(), name, prev, profilesLib.identityOf(old).oauthAccount || null, { lock: heldLock, signedInAt: oldSignedInAt })
       moved = !!(r && r.ok)
       if (!moved) log('/login: the previous login of "' + name + '" was not kept for pinning: ' + (r && r.reason))
     }
   } finally { release() }
   log('/login: kept the new login of "' + name + '" as its main login' + (moved ? '; the previous one is its pinning login now' : ''))
-  afterLoginChange()
+  afterLoginChange([name])
   const label = labelOf(name)
   const ended = typeof prevEnd === 'number' && prevEnd <= Date.now()
   notify('info', (ended ? 'Claude Code signed in to ' + label + ' again, so Switcher renewed its main login by itself: good for about '
     : 'Claude Code signed in as ' + label + '. Switcher kept that fresh login as its main login: good for about ') + daysPhrase(end) + '.' +
     (moved ? ' The previous login now keeps its pinned chats and folders going for about ' + daysPhrase(prevEnd) + '.' : ''))
+}
+
+function lineBelieved(name, snap) {
+  let v = 'no'
+  try { v = profilesLib.lineNamesLive(root(), snap, name) } catch (e) { log('/login: ' + (e && e.message)) }
+  if (v === 'own' || v === 'yes') return true
+  if (v === 'wait') { loginStamps.delete(''); return false }
+  log('/login: the line may be a pinned chat\'s; not saved (it names "' + name + '")')
+  return false
 }
 
 function liveAccountByLogin(liveCreds) {
@@ -2544,16 +5028,17 @@ function restoreLiveIdentity(active, writers) {
   if (!active || !profilesLib.exists(root(), active)) { log('/login in a pinned chat: no saved active account to put back'); return }
   try {
     if (!liveLoginIs(active)) { log('pinned chat: the live login isn\'t the saved one of "' + active + '" any more (a switch or a sign-in meanwhile); ~/.claude.json left as it is'); return }
-    const identity = (profilesLib.readPayload(root(), active) || {}).identity || {}
+    const identity = profilesLib.identityOf(profilesLib.readPayload(root(), active))
     if (!identity.oauthAccount) return
     const file = profilesLib.paths().claudeJson
     const allowed = [profilesLib.savedWho(root(), active)].concat((writers || []).filter(Boolean))
     for (let attempt = 0; ; attempt++) {
       const { data: cfg, stamp } = fsx.readJsonForWrite(file)
       const o = cfg.oauthAccount && typeof cfg.oauthAccount === 'object' ? cfg.oauthAccount : null
-      const fileWho = { accountUuid: (o && o.accountUuid) || null, email: (o && o.emailAddress) || null }
+      const fileWho = { accountUuid: (o && o.accountUuid) || null, email: (o && o.emailAddress) || null, orgUuid: (o && o.organizationUuid) || null }
       if ((fileWho.accountUuid || fileWho.email) && !allowed.some((w) => profilesLib.sameAccount(w, fileWho))) {
-        log('pinned chat: ~/.claude.json names another account (' + (fileWho.email || fileWho.accountUuid) + ') now; left as it is')
+        const named = profilesLib.findSameAccount(root(), fileWho, null)
+        log('pinned chat: ~/.claude.json names another account (' + (named ? '"' + named + '"' : 'one not saved here') + ') now; left as it is')
         return
       }
       const same = profilesLib.IDENTITY_KEYS.every((k) => sameJson(cfg[k], identity[k]))
@@ -2631,9 +5116,9 @@ async function pinnedLoginCheck(name) {
   const written = await identityWritten(dir)
   const cfg = written ? (fsx.readJsonLoose(profilesLib.paths().claudeJson, null) || {}) : {}
   const raw = cfg.oauthAccount && typeof cfg.oauthAccount === 'object' ? cfg.oauthAccount : null
-  const who = { accountUuid: (raw && raw.accountUuid) || null, email: (raw && raw.emailAddress) || null }
+  const who = { accountUuid: (raw && raw.accountUuid) || null, email: (raw && raw.emailAddress) || null, orgUuid: (raw && raw.organizationUuid) || null }
   const meta = loginsLib.readMeta(root(), name) || {}
-  const mine = meta.accountUuid || meta.email ? { accountUuid: meta.accountUuid || null, email: meta.email || null } : profilesLib.savedWho(root(), name)
+  const mine = meta.accountUuid || meta.email ? { accountUuid: meta.accountUuid || null, email: meta.email || null, orgUuid: meta.orgUuid || (profilesLib.exists(root(), name) ? profilesLib.savedWho(root(), name).orgUuid : null) || null } : profilesLib.savedWho(root(), name)
   const unknown = !(who.accountUuid || who.email)
   const same = unknown || profilesLib.sameAccount(mine, who)
   if (!written) log('/login in a pinned chat of "' + name + '": ~/.claude.json didn\'t change within ' + Math.round(identityWaitMs / 1000) + ' s; taken as the same account')
@@ -2730,7 +5215,7 @@ async function keepHeldAsPinning(name) {
     else if (!oauthRt(creds) || !loginsLib.sameLoginEnd(profilesLib.loginExpiresAt(creds), f.expiresAt)) r = { ok: false, reason: 'the folder holds another login now' }
     else {
       let own = null
-      try { own = ((profilesLib.readPayload(root(), name) || {}).identity || {}).oauthAccount || null } catch { own = null }
+      try { own = profilesLib.identityOf(profilesLib.readPayload(root(), name)).oauthAccount || null } catch { own = null }
       const signedInAt = (loginsLib.readMeta(root(), name) || {}).signedInAt
       r = await loginsLib.setPinningLogin(root(), name, creds, own, { lock: heldLock, signedInAt })
     }
@@ -2886,8 +5371,8 @@ async function checkAll() {
     const claudeVersion = (claudeExt && claudeExt.packageJSON && claudeExt.packageJSON.version) || null
     const self = wrapperPath ? await healthLib.selfTest(wrapperPath, { timeoutMs: 5000 }) : { ok: false, version: null, reason: 'not installed' }
     const logins = loginPairs().map((l) => ({ name: l.name, main: l.main,
-      pinning: l.pinning ? { expiresAt: l.pinning.expiresAt, dir: loginsLib.dirFor(root(), l.name) } : null }))
-    const rows = await healthLib.report({ root: root(), wrapperPath, logins, claudeVersion, selfTest: self,
+      pinning: l.pinning ? { expiresAt: l.pinning.expiresAt, dir: loginsLib.dirFor(root(), l.name) } : null, pass: passReady(l.name) }))
+    const rows = await healthLib.report({ root: root(), wrapperPath, logins, claudeVersion, selfTest: self, wrapperVersion: healthLib.WRAPPER_VERSION,
       wrapperSetting: vscode.workspace.getConfiguration('claudeCode').get('claudeProcessWrapper') || null })
     items = rows.map((r) => {
       const acct = profilesLib.exists(root(), r.name) ? r.name : null
@@ -2945,7 +5430,7 @@ async function pinChat(preset) {
   const pinned = new Map(chatPins.read(root()).map((p) => [p.id, p]))
   const presetName = typeof preset === 'string' && profilesLib.exists(root(), preset) ? preset : null
   const chat = await ui.pick(chats.map((c) => ({
-    label: (pinned.has(c.id) ? '$(pin) ' : '$(comment-discussion) ') + (c.title || 'Untitled chat'),
+    label: (pinned.has(c.id) ? (pinned.get(c.id).terminal ? '$(terminal) ' : '$(pin) ') : '$(comment-discussion) ') + (c.title || 'Untitled chat'),
     description: agoText(c.at) + (pinned.has(c.id) ? '  ·  pinned to ' + labelOf(pinned.get(c.id).name) : ''),
     chat: c,
   })), { title: presetName ? 'Pin a chat to ' + labelOf(presetName) : null, placeHolder: 'Pin which chat?', matchOnDescription: true })
@@ -2960,8 +5445,30 @@ async function pinChat(preset) {
     if (!pick) return
     if (pick.unpin) { await confirmUnpinChat(c.id); return }
   }
-  if (pick.name === current) { notify('info', 'That chat is already pinned to ' + labelOf(current) + '.'); return }
+  await linkChatsNow()
+  if (pick.name === current) {
+    const s = seatOf(c.id)
+    if (s && s.some((x) => x.account !== current) && (await moveByHandLive(c.id, current, c.title)).ok) {
+      notify('info', '"' + (c.title || 'this chat') + '" moved to ' + labelOf(current) + '. It carried on without restarting.')
+      return
+    }
+    notify('info', 'That chat is already pinned to ' + labelOf(current) + '.'); return
+  }
   if (!(await ensurePinning(pick.name))) return
+  if (seatOf(c.id) && pinningWorks(pick.name)) {
+    const nm = c.title || 'this chat'
+    const lb = labelOf(pick.name)
+    const go = await ui.confirm({
+      title: (current ? 'Move "' : 'Pin "') + nm + '" to ' + lb + '?',
+      message: 'It moves to ' + lb + ' now, without restarting, even if it is replying. Agents running in it carry on.',
+      confirmLabel: current ? 'Move' : 'Pin',
+    })
+    if (!go) return
+    if ((await moveByHandLive(c.id, pick.name, c.title)).ok) {
+      notify('info', current ? '"' + nm + '" moved to ' + lb + '. It carried on without restarting.' : '"' + nm + '" is pinned to ' + lb + '. It moved there without restarting.')
+      return
+    }
+  } else if (!seatOf(c.id)) notFoundOnce(c.id, pick.name, c.title)
   const name = c.title || 'this chat'
   const label = labelOf(pick.name)
   const fit = phoneReopenable(c.id, c.title)
@@ -2998,10 +5505,41 @@ function unpinUnsureText(chat, to) {
     'Reopen it by hand: it runs on ' + to + ' then.'
 }
 
+async function moveByHandLive(id, name, title, why) {
+  await linkChatsNow()
+  const seats = seatOf(id)
+  if (!seats) { notFoundOnce(id, name, title); return { ok: false } }
+  if (!pinningWorks(name)) return { ok: false }
+  const before = chatPins.read(root()).find((p) => p.id === id)
+  const r = await turnSeat(seats, name, why || 'by hand')
+  if (!r.ok) { log('chat pins: couldn\'t move "' + (title || id) + '" to "' + name + '" without a restart (' + r.reason + '); it is reopened instead'); return { ok: false } }
+  const p = await applyChatPin(id, name, title, { reopen: false, quiet: true })
+  if (!p.ok) pinNotSaved(title || 'the chat', name)
+  waitingChats.delete(id)
+  settleSaid.delete(id)
+  log('chat pins: ' + (before ? 'moved "' : 'pinned "') + (title || id) + '" to "' + name + '" without a restart' + (seats.some((x) => x.linked) ? ' (found it by its process)' : ''))
+  return { ok: true }
+}
+
+const notFoundSaid = new Set()
+function notFoundOnce(id, name, title) {
+  const key = id + '|' + name
+  if (notFoundSaid.has(key)) return
+  notFoundSaid.add(key)
+  log('chat pins: "' + (title || id) + '" isn\'t running in a process the Switcher can find, so it moves to "' + name + '" when it next starts')
+}
+
 async function applyChatPin(id, name, title, o) {
   const opt = o || {}
-  chatPins.set(root(), id, name, title)
-  if (!(await syncPins())) { chatPins.remove(root(), id); await syncPins(); refreshAll(); return { ok: false, state: 'failed' } }
+  const before = chatPins.read(root()).find((p) => p.id === id)
+  try { await chatPins.setAsync(root(), id, name, title) } catch (e) { log('chat pins: ' + (e && e.message)); return { ok: false, state: 'failed' } }
+  if (!(await syncPins())) {
+    try {
+      if (before) await chatPins.setAsync(root(), id, before.name, before.title)
+      else await chatPins.removeAsync(root(), id)
+    } catch (e) { log('chat pins: putting the pin back: ' + (e && e.message)) }
+    await syncPins(); refreshAll(); return { ok: false, state: 'failed' }
+  }
   refreshAll()
   if (opt.reopen) return reopenWhenIdle(id, title, name, opt)
   return { ok: true, state: 'pinned' }
@@ -3089,11 +5627,19 @@ async function reopenNow(id) {
 
 async function movePin(m) {
   const to = typeof m.to === 'string' && store.validName(m.to) && profilesLib.exists(root(), m.to) ? m.to : null
-  if (!to || !pinningReady(to)) return
+  if (!to || (!pinningReady(to) && !passReady(to))) return
   if (typeof m.id === 'string' && chatPins.validId(m.id)) {
     const pin = chatPins.read(root()).find((p) => p.id === m.id)
     if (!pin || pin.name === to) return
-    chatPins.set(root(), m.id, to, pin.title)
+    if ((await moveByHandLive(m.id, to, pin.title)).ok) {
+      notify('info', '"' + (pin.title || 'The chat') + '" moved to ' + labelOf(to) + '. It carried on without restarting.')
+      return
+    }
+    try { await chatPins.setAsync(root(), m.id, to, pin.title) } catch (e) {
+      log('chat pins: ' + (e && e.message))
+      notify('warn', 'Couldn\'t pin "' + (pin.title || 'the chat') + '" to ' + labelOf(to) + ': ' + (e && e.message))
+      return
+    }
     await syncPins()
     refreshAll()
     const r = await reopenWhenIdle(m.id, pin.title, to, { safe: true })
@@ -3109,10 +5655,15 @@ async function movePin(m) {
 async function unpinChat(id, o) {
   const opt = o || {}
   const pin = chatPins.read(root()).find((p) => p.id === id)
-  if (!pin || !chatPins.remove(root(), id)) return null
+  if (!pin || !(await chatPins.removeAsync(root(), id))) return null
   waitingChats.delete(id)
   await syncPins()
   refreshAll()
+  const live = await unpinLive(id, pin.title)
+  if (live) {
+    if (!opt.quiet) notify('info', '"' + (pin.title || 'The chat') + '" is unpinned and moved to ' + live.label + '. It carried on without restarting.')
+    return { ok: true, state: 'unpinned', reopened: false, waiting: false, moved: true, to: live.label }
+  }
   if (!opt.quiet) notify('info', '"' + (pin.title || 'The chat') + '" is unpinned. It runs on ' + fallbackAccount(id).label + ' the next time it opens.')
   if (!opt.reopen) return { ok: true, state: 'unpinned', reopened: false, waiting: false }
   const title = liveTitle(id, pin.title)
@@ -3127,6 +5678,32 @@ async function unpinChat(id, o) {
   return { ok: true, state: reopened ? 'unpinned' : 'needs-reopen', reopened, waiting: false }
 }
 
+function unpinLivePlan(id) {
+  if (!pocketsLib()) return null
+  const handles = seatOf(id)
+  if (!handles || !handles.length || handles.some((x) => !isPocket(x))) return null
+  const fb = fallbackAccount(id)
+  let to = fb.folder ? fb.name : null
+  if (!to) { try { to = profilesLib.activeProfile(root()) || null } catch { to = null } }
+  return to && store.validName(to) ? { to, follow: !fb.folder, pockets: handles } : null
+}
+
+async function unpinLive(id, title) {
+  await linkChatsNow()
+  const plan = unpinLivePlan(id)
+  const p = pocketsLib()
+  if (!plan || !p) return null
+  let r = null
+  try { r = await p.move(root(), plan.pockets.map((x) => x.id), plan.to, { follow: plan.follow, log: (m) => log('pockets: ' + m) }) } catch (e) { r = { ok: false, reason: 'error', detail: e && e.message } }
+  if (!r || !(r.ok || r.reason === 'same')) {
+    log('chat pins: couldn\'t move "' + (title || id) + '" to "' + plan.to + '" without a restart (' + ((r && r.reason) || 'error') + '); it is reopened instead')
+    return null
+  }
+  if (r.ok) { tellUnapprovedMoves(plan.pockets.map((x) => x.account), plan.to); syncTerminalChats('unpinned') }
+  log('chat pins: unpinned "' + (title || id) + '" and moved it to "' + plan.to + '"' + (plan.follow ? ', where it follows the live account,' : ' (its folder\'s account)') + ' without a restart')
+  return { to: plan.to, label: labelOf(plan.to) }
+}
+
 async function confirmUnpinChat(id) {
   const pin = chatPins.read(root()).find((p) => p.id === id)
   if (!pin) return
@@ -3135,19 +5712,24 @@ async function confirmUnpinChat(id) {
   const to = fallbackAccount(id).label
   const fit = phoneReopenable(id, title)
   const open = fit === 'ok' || fit === 'busy'
+  await linkChatsNow()
+  const live = !!unpinLivePlan(id)
   const ok = await ui.confirm({
     title: 'Unpin "' + name + '"?',
     message: 'It goes back to ' + to + '. ' +
-      (open ? 'If the chat is replying, it finishes first, then reopens on ' + to + '.'
-        : fit === 'unsure' ? unsureLine(title, to)
-          : 'It opens on ' + to + ' the next time you open it.'),
-    confirmLabel: open ? 'Unpin and reopen' : 'Unpin',
+      (live ? 'It moves now, without restarting, even if it is replying.'
+        : open ? 'If the chat is replying, it finishes first, then reopens on ' + to + '.'
+          : fit === 'unsure' ? unsureLine(title, to)
+            : 'It opens on ' + to + ' the next time you open it.'),
+    confirmLabel: open && !live ? 'Unpin and reopen' : 'Unpin',
   })
   if (!ok) return
   const r = await unpinChat(id, { reopen: fit !== 'closed', quiet: true, safe: true })
   if (!r) return
   const chat = '"' + (title || 'The chat') + '"'
-  if (r.waiting) {
+  if (r.moved) {
+    notify('info', chat + ' is unpinned and moved to ' + r.to + '. It carried on without restarting.')
+  } else if (r.waiting) {
     notify('info', chat + ' is unpinned. Claude is still replying, so it reopens on ' + to + ' when this reply finishes. ' +
       'Reopen now moves it at once, but the reply stops part-way.', 'Reopen now')
       .then((b) => {
@@ -3174,7 +5756,8 @@ function fallbackAccount(id) {
   let name = null
   try { name = lines.length ? chatPins.pinFor(lines, id, chatCwd(id)) : null } catch { name = null }
   if (name) return { name, label: labelOf(name), folder: true }
-  const active = store.getActive(root())
+  let active = null
+  try { active = profilesLib.activeProfile(root()) || null } catch { active = null }
   return { name: active || null, label: active ? labelOf(active) : 'the active account', folder: false }
 }
 
@@ -3247,11 +5830,12 @@ async function handleRequest(req, here) {
   if (req.kind === 'unpinChat') {
     const r = await unpinChat(id, { reopen: here, quiet: true, safe: true })
     if (!r) return { ok: true, state: 'unpinned', text: chat + ' wasn\'t pinned.' }
-    const state = openElsewhere ? 'needs-reopen' : r.state
+    const state = openElsewhere && !r.moved ? 'needs-reopen' : r.state
     const fb = fallbackAccount(id)
     const to = fb.folder ? fb.label + ' (its folder\'s account)' : fb.label
-    notify('info', 'Unpinned ' + chat + ' from another device.' + (r.waiting ? ' It moves to ' + fb.label + ' when this reply finishes.' : ''))
-    const text = state === 'needs-reopen' ? unpinUnsureText(chat, to)
+    notify('info', 'Unpinned ' + chat + ' from another device.' + (r.moved ? ' It moved to ' + r.to + ' without restarting.' : r.waiting ? ' It moves to ' + fb.label + ' when this reply finishes.' : ''))
+    const text = r.moved ? chat + ' is unpinned and moved to ' + r.to + ' without restarting.'
+      : state === 'needs-reopen' ? unpinUnsureText(chat, to)
       : r.waiting ? chat + ' is unpinned. It moves to ' + to + ' when its current reply finishes.'
         : r.reopened ? chat + ' is unpinned and reopened on ' + to + '.'
           : chat + ' is unpinned. It runs on ' + to + ' the next time it opens.'
@@ -3263,6 +5847,10 @@ async function handleRequest(req, here) {
   if (current && current.name === name && (!here || waitingChats.has(id))) {
     return waitingChats.has(id) ? { ok: true, state: 'waiting', text: chat + ' is already pinned to ' + label + ' and moves when its current reply finishes.' }
       : { ok: true, state: 'pinned', text: chat + ' is already pinned to ' + label + '.' }
+  }
+  if ((!current || current.name !== name) && (await moveByHandLive(id, name, title)).ok) {
+    notify('info', (current ? 'Moved ' : 'Pinned ') + chat + ' to ' + label + ' from another device. It carried on without restarting.')
+    return { ok: true, state: 'reopened', text: chat + (current ? ' moved to ' : ' is pinned to ') + label + ' without restarting.' }
   }
   const r = await applyChatPin(id, name, title, { reopen: here, quiet: true, safe: true })
   if (!r.ok) return { ok: false, state: 'failed', text: 'Claude Code\'s "Claude Process Wrapper" setting couldn\'t be set (it may be set to another program), so nothing was pinned.' }
@@ -3291,6 +5879,7 @@ async function reopenChat(id, savedTitle, o) {
     log('chat pins: reopening "' + (title || id) + '" (' + tabs.length + ' tab' + (tabs.length === 1 ? '' : 's') + ' closed)')
   } catch (e) { log('reopen chat: closing its tab: ' + (e && e.message)) }
   await vscode.commands.executeCommand('claude-vscode.editor.open', id)
+  markEarlyReopened(id)
   return true
 }
 
@@ -3540,8 +6129,9 @@ async function importFromFile() {
   }
 
   const replace = new Set()
+  const names = transferLib.importNames(root(), read.accounts)
   for (const a of read.accounts) {
-    if (transferLib.planFor(root(), a, read.exportedAt).action !== 'replace') continue
+    if (transferLib.planFor(root(), a, read.exportedAt, { names }).action !== 'replace') continue
     const ok = await notify('warn', '"' + a.name + '" is already saved here. Replace its login with the one in the file?',
       { modal: true, detail: 'Do this when the one here has expired. The login saved here is kept in backups.' }, 'Replace')
     if (ok === 'Replace') replace.add(a.name)
@@ -3556,6 +6146,9 @@ async function importFromFile() {
   }
   const used = transferLib.markImported(file) || file
   log('imported ' + got.join(', ') + ' from a move file')
+  passesNow(got)
+  approveMovesSoon()
+  for (const r of res.renamed || []) log('imported "' + r.from + '" as "' + r.to + '": its name is one Windows programs can\'t use')
   refreshAll()
   notify('info', 
     (res.added.length ? 'Added ' + res.added.map(labelOf).join(', ') + '. ' : '') +
@@ -3646,7 +6239,7 @@ function removeStaleTemps() {
   let n = 0
   n += fsx.removeStaleTemps(path.dirname(p.claudeJson), ['.claude.json'])
   n += fsx.removeStaleTemps(p.claudeDir, ['settings.json', '.credentials.json'])
-  for (const sub of ['', 'profiles', 'usage', 'recovery']) n += fsx.removeStaleTemps(path.join(root(), sub))
+  n += fsx.removeStaleTempsDeep(root(), 3)
   const old = path.join(root(), 'registry.json.tmp')
   try { if (Date.now() - fs.statSync(old).mtimeMs > 60000) { fs.rmSync(old, { force: true }); n++ } } catch {  }
   if (n) log('removed ' + n + ' temp file(s) left by interrupted writes')
@@ -3814,7 +6407,21 @@ function safeUnseen() {
   try { return activityLib.unseen(root()) } catch { return 0 }
 }
 
+const pageAnswers = new Map()
+const PAGE_ANSWER_MS = 60 * 1000
+function pageAnswer(kind, name, fn) {
+  const k = kind + ':' + name
+  const hit = pageAnswers.get(k)
+  const keep = process.platform === 'darwin' ? PAGE_ANSWER_MS : 0
+  if (hit && (Date.now() - hit.at < keep || hit.build === pageBuild)) return hit.v
+  const v = fn(name)
+  pageAnswers.set(k, { v, at: Date.now(), build: pageBuild })
+  return v
+}
+let pageBuild = 0
+
 function pageState() {
+  pageBuild++
   const contextOf = contextByAccount()
   const active = profilesLib.activeProfile(root())
   const rows = snapshotRows()
@@ -3824,6 +6431,24 @@ function pageState() {
   const windowNames = windowLoginNames()
   const here = firstFolder()
   const id = profilesLib.currentIdentity()
+  const ac = store.getAutoContinue(root())
+  let up = { main: null, pinned: null }
+  let upKnown = true
+  try { if (autoContinueOn()) up = explainLib.nextUp(rows, ac, { ready: (n) => pageAnswer('works', n, pinningWorks) }) } catch (e) { upKnown = false; log('next account: ' + (e && e.message)) }
+  let closed = prefOf('dismissedNotes') || {}
+  const dropped = upKnown ? explainLib.staleNextCloses(closed, up) : []
+  if (dropped.length) {
+    closed = { ...closed }
+    for (const k of dropped) delete closed[k]
+    setPref('dismissedNotes', closed).then(() => {}, () => {})
+  }
+  const nextFor = (name) => {
+    const n = explainLib.nextOf(name, up)
+    if (n.nextKey && closed[name + ':next'] === n.nextKey) n.next = { main: false, pinned: false, labels: [] }
+    return n
+  }
+  const running = (() => { try { return runningOn() } catch { return new Map() } })()
+  const keepAliveState = (() => { try { return autoLib.readState(root()).keepAlive || {} } catch { return {} } })()
 
   return {
     now: Date.now(),
@@ -3834,15 +6459,9 @@ function pageState() {
     version,
     tracking: trackingEnabled(),
     updating: updatingAll || (trackerRunning && trackerManual),
-    features: {
-      artifacts: editionLib.hasFeature(edition, 'artifacts'),
-      spareLogin: editionLib.hasFeature(edition, 'spareLogin'),
-      startSession: editionLib.hasFeature(edition, 'startSession'),
-      context: editionLib.hasFeature(edition, 'context'),
-      transfer: editionLib.hasFeature(edition, 'transfer'),
-      autoContinue: editionLib.hasFeature(edition, 'autoContinue'),
-      keepAlive: editionLib.hasFeature(edition, 'keepAlive'),
-    },
+    features: editionLib.featuresFor(edition),
+    groups: store.getGroups(root()),
+    shares: explainLib.sharesOf(ac),
     live: { email: (id && id.email) || null, saved: !!active, label: active ? labelOf(active) : null },
     window: {
       folder: here,
@@ -3865,10 +6484,16 @@ function pageState() {
         active: p.name === active,
         mostRoom: !!(best && best.name === p.name),
         needsLogin: !!p.needsLogin,
+        pinningOnly: p.pinningOnly === true,
         remoteOff: store.getRemote(root(), p.name) === 'off',
         artifactsOff: store.getArtifacts(root(), p.name) === 'off',
         starting: startingSessions.has(p.name),
-        keepAlive: store.getKeepAlive(root(), p.name),
+        keepAlive: keepAliveOf(p.name, r, keepAliveState),
+        read: readingsLib.readOf(r.readFail, r.fetchedAtMs),
+        noAccess: readingsLib.noAccessOf(r.readFail),
+        includeModels: !r.modelsOff && store.getIncludeModels(root(), p.name),
+        groups: store.groupsOf(root(), p.name),
+        ...nextFor(p.name),
         context: contextOf[p.name] || null,
         plan: profilesLib.planName(p.plan),
         orgId: orgOf(p.name),
@@ -3876,11 +6501,12 @@ function pageState() {
         session: r.session || null,
         weekly: r.weekly || null,
         scoped: r.scoped || null,
+        scopedAll: (r.scopedAll || []).filter((l) => l && l.model && l.model !== 'scoped'),
         noSession: !!r.noSession,
         fetchedAtMs: r.fetchedAtMs || null,
         extra: cardsLib.extraOf(r.extra),
         windowLogin: hasWindowDir ? (() => {
-          const st = windowsLib.loginState(root(), p.name)
+          const st = pageAnswer('window', p.name, (n) => windowsLib.loginState(root(), n))
           return { signedIn: st === 'yes', expired: st === 'expired', email: (wid && wid.email) || null }
         })() : null,
         pinCount: pinCount(p.name),
@@ -3888,12 +6514,18 @@ function pageState() {
       }
     }),
     pins: Object.entries(pins).map(([folder, name]) => ({
-      folder, name, label: labelOf(name), here: !!(here && store.pinKey(here) === folder), ready: pinningReady(name),
+      folder, name, label: labelOf(name), here: !!(here && store.pinKey(here) === folder), ready: pageAnswer('works', name, pinningWorks),
+      running: !!(here && store.pinKey(here) === folder), account: name,
     })),
     chatPins: chatPins.read(root()).filter((p) => profilesLib.exists(root(), p.name))
-      .map((p) => ({ id: p.id, name: p.name, label: labelOf(p.name), title: p.title, ready: pinningReady(p.name),
-        waiting: waitingChats.has(p.id) && chatBusy(p.id) })),
+      .map((p) => ({ id: p.id, name: p.name, label: labelOf(p.name), title: p.title, ready: !!p.terminal || pageAnswer('works', p.name, pinningWorks),
+        waiting: waitingChats.has(p.id) && chatBusy(p.id),
+        terminal: !!p.terminal,
+        running: running.has(p.id),
+        account: running.get(p.id) || p.name })),
     autoContinue: autoContinueOn() ? autoContinueState() : null,
+    pinReady: pinReadyNames(),
+    labels: autoContinueOn() && editionLib.hasFeature(edition, 'labels') ? { ...moveLabels(), all: store.allLabels(root()) } : null,
     prefs: allPrefs(),
     welcome: welcomeState(),
     checklist: checklistState(),
@@ -3903,11 +6535,37 @@ function pageState() {
   }
 }
 
+function settingsLine() {
+  const ac = store.getAutoContinue(root())
+  const model = modelNameShown()
+  const ka = store.keepAliveNames(root()).filter((n) => profilesLib.exists(root(), n)).map(labelOf)
+  const off = [...store.modelsOff(root())].filter((n) => profilesLib.exists(root(), n)).map(labelOf)
+  return 'settings: auto-continue ' + (autoContinueOn() ? explainLib.sharesText(ac, model) + (ac.mode === 'off' ? '' : ', ' + (ac.pick === 'order' ? 'in your order' : 'most room first')) : 'not in this edition') +
+    '; pinned chats: ' + (ac.pinned || 'move') + '; keep alive: ' + (ka.length ? ka.join(', ') : 'none') +
+    (off.length ? '; ' + model + ' not counted: ' + off.join(', ') : '')
+}
+
+function modelNameShown() {
+  try {
+    for (const r of snapshotRows()) for (const l of r.scopedAll || []) if (l && l.model && l.model !== 'scoped') return l.model
+  } catch {  }
+  return 'Fable'
+}
+
 function autoContinueState() {
   const waiting = Object.entries(autoLib.readState(root()).stops)
     .filter(([, e]) => e.state === 'waiting' && e.resetAt)
-    .map(([id, e]) => ({ id, title: String(e.title || 'A chat').slice(0, 60), at: clockText(e.resetAt), on: e.to ? labelOf(e.to) : null }))
-  return { ...store.getAutoContinue(root()), waiting }
+    .map(([id, e]) => ({ id, title: String(e.title || 'A chat').slice(0, 60), at: clockText(e.resetAt), on: e.to ? labelOf(e.to) : null, pinned: !!e.pinned }))
+  const pinnedReady = pinReadyNames()
+  const now = Date.now()
+  const noRoom = Object.values(autoLib.readState(root()).stops)
+    .filter((e) => e && e.state === 'no-room' && now - (e.seenAt || 0) < 2 * LIVE_EVERY_MS + PACE_SLACK_MS && !(e.resetAt && e.resetAt <= now))
+    .map((e) => ({ what: String(e.what || '').slice(0, 200), since: clockText(e.at || now), blocking: e.blocking ? String(e.blocking).slice(0, 80) : null }))
+  return { ...store.getAutoContinue(root()), waiting, pinnedReady, noRoom }
+}
+
+function pinReadyNames() {
+  return accountNames().filter((n) => pageAnswer('works', n, pinningWorks))
 }
 
 const AWAY_BEAT_MS = 60 * 1000
@@ -4194,7 +6852,7 @@ function endAsk(id, value) {
 }
 
 function cancelAsksIfNoPage() {
-  if (panel || view) return
+  if ((panel && panel.visible) || (view && view.visible)) return
   for (const id of [...asks.keys()]) endAsk(id, undefined)
   for (const id of [...notes.keys()]) endNote(id, undefined)
 }
@@ -4288,9 +6946,15 @@ function notify(tone, text, ...rest) {
   if (!pages.length) return Promise.resolve(vscode.window[VSCODE_SHOW[tone] || VSCODE_SHOW.info](text, ...(opts ? [opts] : []), ...buttons))
   const id = ++noteSeq
   return new Promise((resolve) => {
-    notes.set(id, { resolve, buttons })
+    notes.set(id, { resolve, buttons, tone, text: String(text) })
     for (const w of pages) w.postMessage({ type: 'note', id, tone, text: String(text), buttons }).then(() => {}, () => {})
   })
+}
+
+function postNotes() {
+  for (const w of pageWebviews()) {
+    for (const [id, n] of notes) w.postMessage({ type: 'note', id, tone: n.tone, text: n.text, buttons: n.buttons }).then(() => {}, () => {})
+  }
 }
 
 function endNote(id, label) {
@@ -4307,6 +6971,7 @@ const PAGE_ACTIONS = {
     const looked = remote().ready(from)
     postState()
     postAsks()
+    postNotes()
     deliverRemoteOpen()
     return looked
   },
@@ -4387,12 +7052,16 @@ const PAGE_ACTIONS = {
   artifacts: (m) => { if (editionLib.hasFeature(edition, 'artifacts')) setArtifactsFor(m.name, m.on === true) },
   relogin: (m) => relogin(m.name, m.which === 'pinning' ? 'pinning' : 'main'),
   addPinning: (m) => addPinning(m.name),
+  openTerminal: (m) => openTerminalAs(m.name),
+  mainToPinning: (m) => mainToPinningFlow(m.name),
+  restoreArchived: () => restoreArchivedFlow(),
   signinCode: (m) => {
     const take = signinCodes.get(m.id)
     if (take && typeof m.code === 'string' && m.code.trim() && m.code.length < 2000) take(m.code.trim())
   },
   copy: (m) => { if (typeof m.text === 'string' && m.text.length < 4000) return vscode.env.clipboard.writeText(m.text) },
   movePin: (m) => movePin(m),
+  setLabels: (m) => (autoContinueOn() && editionLib.hasFeature(edition, 'labels') ? setLabelsFromPage(m) : null),
   reopenNow: (m) => { if (chatPins.validId(m.id)) return reopenNow(m.id) },
   checkAll: () => checkAll(),
   checklistDone: () => {
@@ -4404,17 +7073,44 @@ const PAGE_ACTIONS = {
   moveOut: (m) => (editionLib.hasFeature(edition, 'transfer') ? moveToAnotherPC(m.name) : null),
   import: () => (editionLib.hasFeature(edition, 'transfer') ? importFromFile() : null),
   startSession: (m) => startSessionFor(m.name),
-  keepAlive: (m) => {
-    if (editionLib.hasFeature(edition, 'keepAlive') && profilesLib.exists(root(), m.name)) store.setKeepAlive(root(), m.name, m.on === true)
+  keepAlive: (m) => setKeepAliveFor(m.name, m.on === true),
+  setKeepAlive: (m) => setKeepAliveFor(m.name, m.on === true),
+  setIncludeModels: (m) => {
+    if (typeof m.name !== 'string' || !profilesLib.exists(root(), m.name)) return
+    store.setIncludeModels(root(), m.name, m.on !== false)
+    log('"' + m.name + '": ' + modelNameShown() + ' limits ' + (m.on !== false ? 'count' : 'no longer count') + ' for switching')
+  },
+  updateAccount: (m) => updateAccount(m.name),
+  groupAdd: (m) => changeGroup('add', m.group, m.name),
+  groupRemove: (m) => changeGroup('remove', m.group, m.name),
+  groupCreate: (m) => changeGroup('create', m.group),
+  groupDelete: (m) => changeGroup('delete', m.group),
+  dismissNext: (m) => {
+    if (typeof m.name !== 'string' || typeof m.key !== 'string' || !profilesLib.exists(root(), m.name) || m.key.length > 120) return
+    return setPref('dismissedNotes', { ...(prefOf('dismissedNotes') || {}), [m.name + ':next']: m.key })
   },
   autoContinue: (m) => {
     if (!autoContinueOn()) return
     const patch = {}
     if (autoLib.MODES.includes(m.mode)) patch.mode = m.mode
     if (autoLib.PICKS.includes(m.pick)) patch.pick = m.pick
+    if (autoLib.PINNED_MODES.includes(m.pinned)) patch.pinned = m.pinned
+    if (autoLib.PINNED_PICKS.includes(m.pinnedPick)) patch.pinnedPick = m.pinnedPick
+    if (Array.isArray(m.pinnedOrder)) {
+      const sent = m.pinnedOrder.filter((n) => store.validName(n) && profilesLib.exists(root(), n))
+      patch.pinnedOrder = sent.concat(store.getAutoContinue(root()).pinnedOrder.filter((n) => !sent.includes(n) && profilesLib.exists(root(), n)))
+    }
+    if (Array.isArray(m.pinnedOff)) {
+      const off = m.pinnedOff.filter((n) => store.validName(n) && profilesLib.exists(root(), n))
+      const sentOn = Array.isArray(m.pinnedOrder) ? m.pinnedOrder : []
+      patch.pinnedOff = off.concat(store.getAutoContinue(root()).pinnedOff.filter((n) => !off.includes(n) && !sentOn.includes(n) && !pinningWorks(n) && profilesLib.exists(root(), n)))
+    }
     if (Array.isArray(m.order)) patch.order = m.order.filter((n) => store.validName(n) && profilesLib.exists(root(), n))
     if (m.early === null) patch.early = null
-    else if (Number.isInteger(m.early) && m.early >= autoLib.EARLY_MIN && m.early <= autoLib.EARLY_MAX) patch.early = m.early
+    else if (autoLib.validEarly(m.early)) patch.early = m.early
+    if (autoLib.validWeekly(m.weekly)) patch.weekly = m.weekly
+    if (m.pinnedEarly === null || autoLib.validEarly(m.pinnedEarly)) patch.pinnedEarly = m.pinnedEarly
+    if (autoLib.validWeekly(m.pinnedWeekly)) patch.pinnedWeekly = m.pinnedWeekly
     store.setAutoContinue(root(), patch)
   },
   cancelContinue: (m) => {
@@ -4435,9 +7131,7 @@ const PAGE_ACTIONS = {
 
 async function onPageMessage(msg, from) {
   if (!msg || typeof msg.type !== 'string' || !Object.prototype.hasOwnProperty.call(PAGE_ACTIONS, msg.type)) return
-  for (const k of ['name', 'label', 'icon', 'color', 'folder']) {
-    if (msg[k] !== undefined && typeof msg[k] !== 'string') return
-  }
+  if (!pageLib.fieldsOk(msg)) { log('page message ' + msg.type + ' ignored: a field has the wrong type'); return }
   if (msg.name !== undefined && !store.validName(msg.name)) return
   try {
     await PAGE_ACTIONS[msg.type](msg, from === 'tab' || from === 'sidebar' ? from : undefined)
@@ -4450,6 +7144,7 @@ async function onPageMessage(msg, from) {
 }
 
 function openAccountsTab() {
+  warmUnlocks()
   if (panel) {
     panel.reveal(undefined, false)
     postState()
@@ -4460,6 +7155,7 @@ function openAccountsTab() {
 }
 
 function setUpAccountsTab(p) {
+  warmUnlocks()
   panel = p
   panel.webview.options = webviewOptions()
   panel.iconPath = {
@@ -4471,7 +7167,7 @@ function setUpAccountsTab(p) {
   let wasVisible = true
   panel.onDidChangeViewState(() => {
     const shown = !!(panel && panel.visible)
-    if (shown && !wasVisible) { postState(); remotePageShown('tab') }
+    if (shown && !wasVisible) { warmUnlocks(); postState(); remotePageShown('tab') }
     if (!shown && wasVisible) remotePageGone('tab', false)
     wasVisible = shown
   })
@@ -4479,6 +7175,7 @@ function setUpAccountsTab(p) {
 }
 
 async function openAccountsSidebar() {
+  warmUnlocks()
   await vscode.commands.executeCommand('workbench.view.extension.' + CONTAINER_ID)
   postState()
 }
@@ -4491,12 +7188,13 @@ async function openAccounts() {
 
 const viewProvider = {
   resolveWebviewView(webviewView) {
+    warmUnlocks()
     view = webviewView
     webviewView.webview.options = webviewOptions()
     webviewView.webview.html = pageHtml(webviewView.webview, 'sidebar')
     webviewView.webview.onDidReceiveMessage((m) => onPageMessage(m, 'sidebar'))
     webviewView.onDidChangeVisibility(() => {
-      if (view && view.visible) { postState(); remotePageShown('sidebar') } else if (view === webviewView) remotePageGone('sidebar', false)
+      if (view && view.visible) { warmUnlocks(); postState(); remotePageShown('sidebar') } else if (view === webviewView) remotePageGone('sidebar', false)
     })
     webviewView.onDidDispose(() => { if (view === webviewView) { view = null; remotePageGone('sidebar', true) } cancelAsksIfNoPage() })
   },
@@ -4513,13 +7211,13 @@ function oldCopyInstalled(context) {
 
 function deferToOldCopy(old) {
   notify('warn', 'Switcher for Claude Code is installed twice: an older copy (' + old + ') is still there, ' +
-    'and runs instead of this one. Uninstall it and reload to finish the update. Your saved accounts stay as they are.',
-  'Uninstall Old Copy')
+    'and runs instead of this one. Uninstall it; the new one starts the next time this window opens. Your saved accounts stay as they are.',
+  'Uninstall Old Copy', 'Later')
     .then(async (pick) => {
       if (pick !== 'Uninstall Old Copy') return
       await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', old)
-      const next = await notify('info', 'Uninstalled the old copy. Reload to start the new one.', 'Reload Window')
-      if (next === 'Reload Window') await vscode.commands.executeCommand('workbench.action.reloadWindow')
+      const next = await notify('info', 'Uninstalled the old copy. The new one starts the next time this window opens: reload when your chats are idle.', 'Reload when ready', 'Later')
+      if (next === 'Reload when ready') await vscode.commands.executeCommand('workbench.action.reloadWindow')
     })
     .then(() => {}, () => {})
 }
@@ -4527,10 +7225,17 @@ function deferToOldCopy(old) {
 function activate(context) {
   const old = oldCopyInstalled(context)
   if (old) { deferToOldCopy(old); return }
+  try { require('./lib/dpapi').warm() } catch {  }
+  try { require('./lib/holders').start({ log }) } catch {  }
+  try {
+    const stop = chatlinkLib.start({ log, onFound: () => { settlePinnedPockets().then(() => refreshAll(), () => {}) } })
+    context.subscriptions.push({ dispose: stop })
+  } catch {  }
 
   edition = editionLib.from(context)
   version = (context.extension && context.extension.packageJSON && context.extension.packageJSON.version) || null
   extensionPath = (context.extensionPath) || __dirname
+  try { store.ensureRoot(root()) } catch {  }
   try { editorsLib.record(root(), editorsLib.userDirOf(context.globalStorageUri && context.globalStorageUri.fsPath), extensionPath) } catch {  }
 
   pinState = null
@@ -4543,6 +7248,7 @@ function activate(context) {
 
   output = vscode.window.createOutputChannel('Switcher for Claude Code')
   context.subscriptions.push(output)
+  try { require('./lib/dpapi').setLog(log) } catch {  }
   remoteAccess.register(vscode, context, {
     side: 'switcher',
     version: version || require('./package.json').version,
@@ -4554,14 +7260,28 @@ function activate(context) {
   }
   if (pinState && pinState.problem === 'no-pinning') {
     const n = pinState.name
-    notify('warn', 'This folder is pinned to "' + labelOf(n) + '", which has no pinning login, ' +
-      'so chats here use the active account.', 'Add account for pinning').then((c) => {
-      if (c === 'Add account for pinning') addPinning(n).catch((e) => log('pinning: ' + (e && e.message)))
-    }, () => {})
+    if (pocketsLib()) {
+      notify('warn', 'This folder is pinned to "' + labelOf(n) + '", whose login needs signing in again, ' +
+        'so chats here use the active account until then.', 'Sign in again').then((c) => {
+        if (c === 'Sign in again') relogin(n).catch((e) => log('sign in again: ' + (e && e.message)))
+      }, () => {})
+    } else {
+      notify('warn', 'This folder is pinned to "' + labelOf(n) + '", which has no pinning login, ' +
+        'so chats here use the active account.', 'Add account for pinning').then((c) => {
+        if (c === 'Add account for pinning') addPinning(n).catch((e) => log('pinning: ' + (e && e.message)))
+      }, () => {})
+    }
   }
 
   store.ensureRoot(root())
   secretsLib.addGuardRoot(root())
+  setTimeout(() => pocketSignInsAtStart(), 0)
+  if (process.platform === 'win32') {
+    try {
+      const odd = store.readRegistry(root()).accounts.map((a) => a.name).filter((n) => !store.safeName(n))
+      if (odd.length) log('account names other Windows programs read differently (kept as they are): ' + odd.join(', '))
+    } catch {  }
+  }
 
   try {
     if (store.getMode(root()) !== 'login') {
@@ -4573,7 +7293,7 @@ function activate(context) {
   resolveMachineConfigDir(false).catch((e) => log('could not clear config dir override: ' + (e && e.message)))
 
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
-  statusBar.command = pinnedHere() ? 'claudeswitcher.pinFolder' : 'claudeswitcher.globalSwitch'
+  statusBar.command = pinnedHere() ? 'claudeswitcher.pinFolder' : { command: 'claudeswitcher.globalSwitch', title: 'Open Accounts', arguments: ['page'] }
   statusBar.name = 'Claude Account'
   context.subscriptions.push(statusBar)
 
@@ -4630,32 +7350,37 @@ function activate(context) {
   try { cleanupSpares() } catch (e) { log('spare cleanup: ' + (e && e.message)) }
   try { kickoffLib.cleanup(root()) } catch (e) { log('session cleanup: ' + (e && e.message)) }
   try { removeStaleTemps() } catch (e) { log('temp cleanup: ' + (e && e.message)) }
-  const privacyTimer = setTimeout(() => { offerPrivateFiles(context, false).catch(() => {}) }, 5000)
+  const privacyTimer = setTimeout(timed(() => { offerPrivateFiles(context, false).catch(() => {}) }), 5000)
   if (privacyTimer.unref) privacyTimer.unref()
   context.subscriptions.push({ dispose: () => clearTimeout(privacyTimer) })
   try {
     const filled = profilesLib.fillLoginExpiry(root())
     if (filled.length) log('login end dates read from the saved logins of: ' + filled.join(', '))
   } catch (e) { log('login end dates: ' + (e && e.message)) }
+  try {
+    const named = profilesLib.fillOrgNames(root())
+    if (named.length) log('organization names from the other accounts in it, for: ' + named.join(', '))
+  } catch (e) { log('organization names: ' + (e && e.message)) }
   const recovered = syncStagedLogins()
   if (recovered.length) {
     notify('info', 'Added to the account switcher: ' + recovered.join(', ') + '.')
   }
 
   try {
-    const watcher = fs.watch(root(), (_ev, file) => {
+    const watcher = fs.watch(root(), timed((_ev, file) => {
       if (file === 'registry.json') refreshAll()
-    })
+    }))
     context.subscriptions.push({ dispose: () => watcher.close() })
   } catch (e) { log('registry watch unavailable: ' + (e && e.message)) }
 
-  usageTimer = setInterval(() => updateUsageBar(), 60000)
-  const contextTimer = setInterval(refreshContext, 30000)
-  const compactTimer = contextBar ? setInterval(checkCompacting, 1000) : null
-  const limitTimer = setInterval(() => { checkLimits(); keepAliveTick(); roomBackCheck() }, 15000)
-  const liveTick = () => { pollLiveUsage().then(earlySwitchCheck, earlySwitchCheck) }
+  usageTimer = setInterval(timed(() => updateUsageBar()), 60000)
+  const contextTimer = setInterval(timed(refreshContext), 30000)
+  const compactTimer = contextBar ? setInterval(timed(checkCompacting), 1000) : null
+  const limitTimer = setInterval(timed(() => { checkLimits(); keepAliveTick(); roomBackCheck(); pollBusyUsage() }), 15000)
+  const liveTick = timed(() => { const early = () => { earlySwitchCheck(); pinnedEarlyCheck() }; pollLiveUsage().then(early, early) })
   const liveTimer = setInterval(liveTick, LIVE_EVERY_MS)
   const liveFirst = setTimeout(liveTick, 8000)
+  try { seatMixupCheck() } catch (e) { log('seats: ' + (e && e.message)) }
   context.subscriptions.push({ dispose: () => {
     clearInterval(contextTimer)
     clearInterval(limitTimer)
@@ -4670,19 +7395,20 @@ function activate(context) {
     if (s.focused) { updateUsageBar(); refreshContext() }
     if (s.focused && s.active !== false) awayTick()
   }))
-  const awayTimer = setInterval(awayTick, AWAY_BEAT_MS)
+  const awayTimer = setInterval(timed(awayTick), AWAY_BEAT_MS)
   if (awayTimer.unref) awayTimer.unref()
   context.subscriptions.push({ dispose: () => clearInterval(awayTimer) })
   awayTick()
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('claudeswitcher.trackAllAccounts')) { refreshAll(); trackerTick() }
+    if (e.affectsConfiguration('claudeswitcher.approveAccountMoves')) approveMovesSoon()
     if (e.affectsConfiguration('claudeswitcher')) { updateStatusBar(); updateUsageBar(); postState() }
     if (e.affectsConfiguration('claudeswitcher.checkForUpdates')) updateTick().catch(() => {})
     else if (e.affectsConfiguration('extensions.autoUpdate')) refreshUpdateNotice()
   }))
 
   try {
-    wrapperPath = chatPins.installWrapper(root(), extensionPath)
+    wrapperPath = chatPins.installWrapper(root(), extensionPath, undefined, { log: (m) => log('chat pins: ' + m) })
     syncPins().catch((e) => log('pins: ' + (e && e.message)))
   } catch (e) { log('chat pins: installing the wrapper: ' + (e && e.message)) }
 
@@ -4691,7 +7417,21 @@ function activate(context) {
   const loginTimer = loginAuto ? setInterval(() => { loginWatch().catch((e) => log('login watch: ' + (e && e.message))) }, LOGIN_WATCH_MS) : null
   if (loginAuto) requestsLib.beat(root(), { version })
   const loginChangeTimer = loginAuto ? setInterval(() => { fastTick().catch((e) => log('/login watch: ' + (e && e.message))) }, WAITING_CHECK_MS) : null
+  const oneLoginFirst = loginAuto ? setTimeout(() => { oneLoginTick().catch((e) => log('one login: ' + (e && e.message))) }, ONE_LOGIN_FIRST_MS) : null
+  const oneLoginTimer = loginAuto ? setInterval(() => { oneLoginTick().catch((e) => log('one login: ' + (e && e.message))) }, ONE_LOGIN_EVERY_MS) : null
+  const pocketsTimer = loginAuto ? setInterval(() => { pocketsFreshTick().catch(() => {}) }, POCKETS_FRESH_MS) : null
+  const factsTimer = loginAuto ? setInterval(() => { warmRecordFacts() }, POCKETS_FRESH_MS) : null
+  if (factsTimer && factsTimer.unref) factsTimer.unref()
+  if (loginAuto) setTimeout(() => { warmRecordFacts() }, 0)
+  const movesTimer = loginAuto ? setTimeout(timed(() => { approveMovesSoon() }), MOVES_AT_START_MS) : null
+  if (movesTimer && movesTimer.unref) movesTimer.unref()
   context.subscriptions.push({ dispose: () => {
+    clearTimeout(movesTimer)
+    clearTimeout(oneLoginFirst)
+    clearInterval(oneLoginTimer)
+    clearInterval(pocketsTimer)
+    clearInterval(factsTimer)
+    pocketsFreshStop()
     clearInterval(loginChangeTimer)
     clearInterval(loginTimer)
     if (loginWatchSoon) { clearTimeout(loginWatchSoon); loginWatchSoon = null }
@@ -4699,8 +7439,8 @@ function activate(context) {
   whatsNewFirstInstall = !!(context.globalState && context.globalState.get(SEEN_KEY) === undefined && !profilesLib.list(root()).length)
   updateNotice = null
   refreshUpdateNotice()
-  const updateFirst = setTimeout(() => { updateTick().catch(() => {}) }, UPDATE_FIRST_MS)
-  const updateTimer = setInterval(() => { updateTick().catch(() => {}) }, UPDATE_TICK_MS)
+  const updateFirst = setTimeout(timed(() => { updateTick().catch(() => {}) }), UPDATE_FIRST_MS)
+  const updateTimer = setInterval(timed(() => { updateTick().catch(() => {}) }), UPDATE_TICK_MS)
   if (updateFirst.unref) updateFirst.unref()
   if (updateTimer.unref) updateTimer.unref()
   context.subscriptions.push({ dispose: () => { clearTimeout(updateFirst); clearInterval(updateTimer) } })
@@ -4709,7 +7449,7 @@ function activate(context) {
     Promise.resolve(context.globalState.update(CHECKLIST_KEY, 'show')).then(() => postState(), () => {})
   }
 
-  const welcomeTimer = setTimeout(() => { offerWelcome().catch((e) => log('welcome: ' + (e && e.message))) }, 4000)
+  const welcomeTimer = setTimeout(timed(() => { offerWelcome().catch((e) => log('welcome: ' + (e && e.message))) }), 4000)
   context.subscriptions.push({ dispose: () => clearTimeout(welcomeTimer) })
   const firstTick = trackerAuto ? setTimeout(trackerTick, 20000) : null
   const trackerTimer = trackerAuto ? setInterval(trackerTick, 5 * 60 * 1000) : null
@@ -4718,6 +7458,8 @@ function activate(context) {
 
   refreshAll()
   log('activated; edition=' + edition + '; root=' + root())
+  log(editionLib.featuresLine(edition))
+  try { log(settingsLine()) } catch (e) { log('settings: ' + (e && e.message)) }
 }
 
 function stopLoginWatchers() {
@@ -4726,9 +7468,12 @@ function stopLoginWatchers() {
 
 function deactivate() {
   logFlushAtClose()
+  try { require('./lib/dpapi').stop() } catch {  }
+  try { require('./lib/holders').stop() } catch {  }
   if (usageTimer) clearInterval(usageTimer)
   try { requestsLib.unbeat(root()) } catch {  }
   stopLoginWatchers()
+  pocketsFreshStop()
   try { signinLib.cancelAll() } catch {  }
   if (remoteCtl) {
     const ctl = remoteCtl
@@ -4741,6 +7486,8 @@ module.exports = {
   activate,
   deactivate,
   _test: {
+    forgetTimings: (retryMs, waitMs) => { FORGET_RETRY_MS = retryMs; FORGET_PINS_WAIT_MS = waitMs },
+    openTerminalAs: (n) => openTerminalAs(n),
     setAsker: (fn) => { asker = fn || askViaPage },
     setSigninStart: (fn) => { signinStart = fn || ((o) => signinLib.start(o)) },
     uiAsk: (spec) => ui.ask(spec),
@@ -4763,7 +7510,10 @@ module.exports = {
     setLoginAuto: (on) => { loginAuto = !!on },
     dropSigninDir,
     setSigninDropRetryMs: (list) => { signinDropRetryMs = list || [6000, 30000] },
+    setMoveVerifyMs: (ms) => { moveVerifyMs = ms },
+    ensurePinning, globalItems, accountItems,
     openAsks: () => [...asks].map(([id, a]) => ({ id, spec: a.spec })),
+    newAccountName,
     loginWatch, checkAll, startupLogins, writePinnedSettings, loginChangeTick, fastTick, requestsTick, phoneReopenable, fallbackAccount,
     loginChangeMs: () => LOGIN_CHANGE_MS,
     setIdentityDelayMs: (ms) => { identityWaitMs = ms },
@@ -4777,12 +7527,32 @@ module.exports = {
     removeStaleTemps,
     setKickoffRun: (fn) => { kickoffRun = fn },
     setHandoffRun: (fn) => { handoffRun = fn },
+    setPinMoveWaitMs: (ms) => { pinMoveWaitMs = ms || 60 * 1000 },
+    setSeatRetryMs: (ms) => { seatRetryMs = ms || 20 * 1000 },
+    seatMixupCheck: () => seatMixupCheck(),
+    setSeats: (fake) => { seatsOverride = fake || null },
+    setPockets: (fake) => { pocketsOverride = fake || null },
+    pocketsFreshTick, pocketsFreshStop, pinningWorks: (n) => pinningWorks(n), pocketSignInsNow, pocketSignInsAtStart, adoptSignedIn, setMoveRetry: (m) => { moveRetry = m || { totalMs: 60 * 1000, gapMs: 5000 } },
+    approveMovesSync, tellUnapprovedMoves, chatLabelsOf: (c, l) => chatLabelsOf(c, l),
+    terminalsOnReset: () => { terminalsOnCache = { at: 0, map: new Map() } },
+    setVersion: (v) => { const was = version; version = v; reloadToldFor = null; return was },
+    setTerminalPockets: (fake) => { pocketsOverride = fake || null },
+    movePockets: (pockets, to, why) => movePockets(pockets, to, why), pocketList, syncTerminalChats,
+    runningOn: () => runningOn(),
+    claudeCacheMixed: () => claudeCacheMixed(), busyAccounts: () => busyAccounts(), switchAndContinue: (e, to) => switchAndContinue(e, to),
+    wrapperCheckReset: () => { wrapperChecked = null; wrapperChecking = null }, foreignWarnedReset: () => { foreignWrapperWarned = false },
     setKeepAliveRun: (fn) => { keepAliveRun = fn },
-    checkLimits, keepAliveTick, refreshContext, roomBackCheck, prefOf, setPref, awayTick, showAway, scanPhone,
+    setTimedRounds: (on) => { timedRoundsOn = !!on },
+    setHolderName: (fn) => { holderName = fn || ((file) => require('./lib/holders').nameNow(file)) },
+    cardNotes: () => cardNotesSent.slice(), updateAccount, globalSwitch, keepAliveOutcome, keepAlivePaused, tellNoAccess, settingsLine, usageTooltip,
+    checkLimits, snapshotRows, keepAliveTick, refreshContext, roomBackCheck, prefOf, setPref, awayTick, showAway, scanPhone,
     resetPhoneScan: () => phoneScanned.clear(),
     roomReset: () => { for (const k of Object.keys(roomWaiting)) delete roomWaiting[k]; roomPolled.clear(); roomTold.clear() },
     setLiveUsageRun: (fn) => { liveUsageRun = fn },
-    pollLiveUsage, earlySwitchCheck,
+    clearUsagePauses: () => usagePausedUntil.clear(),
+    pollLiveUsage, earlySwitchCheck, pinnedEarlyCheck, refreshLiveQuietly, pinnedEarlyPlans: (st) => pinnedEarlyPlans(st, Date.now()),
+    liveChatModels: (extra) => liveChatModels(extra),
+    noRoomOnce,
     settle: () => Promise.all([...pendingLogins]),
     setLoginPollMs: (ms) => { loginPollMs = ms },
     trackerTick,

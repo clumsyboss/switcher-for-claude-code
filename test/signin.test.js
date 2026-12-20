@@ -118,7 +118,7 @@ async function main() {
   check('nothing logged carries the link\'s query or the code', !heard.some((t) => /SECRET|GOOD-CODE/.test(t)), JSON.stringify(heard))
   check('"link ready" is logged once, however much the CLI prints after it', heard.filter((t) => /link ready/.test(t)).length === 1, JSON.stringify(heard))
   check('sending a code after it is done does nothing', h.sendCode(GOOD) === false)
-  check('signedInAs reads the folder', JSON.stringify(signin.signedInAs(dir)) === JSON.stringify({ accountUuid: 'uuid-new', email: 'new@example.com' }))
+  check('signedInAs reads the folder', JSON.stringify(signin.signedInAs(dir)) === JSON.stringify({ accountUuid: 'uuid-new', email: 'new@example.com', orgUuid: null }))
 
   console.log('\n-- a wrong code --')
   ;({ h, dir, heard } = run('code'))

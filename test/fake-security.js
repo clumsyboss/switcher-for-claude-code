@@ -94,12 +94,37 @@ function exec(args) {
   return { status: 1, stdout: '', stderr: 'fake security: unsupported ' + cmd + '\n' }
 }
 
-function install() {
-  keychain._test.setRunner((args, input) => {
-    if (args[0] === '-i') return exec(splitLine(String(input || '').trim()))
-    return exec(args)
-  })
+const osaState = { fail: null }
+function osascript(args, input) {
+  const mode = args[args.length - 1]
+  if (mode !== 'write' && mode !== 'probe') return { status: 0, stdout: '{"ok":false,"step":"mode"}\n', stderr: '' }
+  let req
+  try { req = JSON.parse(String(input || '')) } catch { return { status: 1, stdout: '', stderr: 'fake osascript: bad input\n' } }
+  const key = req.service + '\0' + req.account
+  const put = (v) => {
+    const m = items.load()
+    m.set(key, Buffer.from(v, 'base64').toString('utf8'))
+    m.set(key + MDAT, String(Math.floor(Date.now() / 1000) * 1000))
+    items.save(m)
+  }
+  items.delete(key)
+  const f = mode === 'write' ? osaState.fail : null
+  if (f) osaState.fail = null
+  if (f === 'crash') return { status: 1, stdout: '', stderr: 'fake osascript: killed\n' }
+  if (f === 'add' || f === 'add-norestore') {
+    if (req.old && f === 'add') put(req.old)
+    return { status: 0, stdout: JSON.stringify({ ok: false, step: 'add', status: -25299, restored: !!req.old && f === 'add' }) + '\n', stderr: '' }
+  }
+  put(req.value)
+  return { status: 0, stdout: '{"ok":true,"step":"add","status":0}\n', stderr: '' }
 }
+
+function run(args, input, timeout, bin) {
+  if (bin === keychain.OSASCRIPT_BIN) return osascript(args, input)
+  if (args[0] === '-i') return exec(splitLine(String(input || '').trim()))
+  return exec(args)
+}
+function install() { keychain._test.setRunner(run) }
 install()
 
-module.exports = { items, install }
+module.exports = { items, install, run, osaState }

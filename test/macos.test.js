@@ -237,10 +237,11 @@ try {
   secrets._test.reset()
   const theirs = require('crypto').randomBytes(32).toString('base64')
   beforeAdd = (k) => { if (k === keyKey) items.set(k, { value: theirs, mdat: Date.now() }) }
-  fs.renameSync(path.join(ROOT, 'profiles'), path.join(ROOT, 'profiles-aside'))
+  const sealedDirs = ['profiles', 'backups', 'recovery', 'pinning', 'archive'].filter((d) => fs.existsSync(path.join(ROOT, d)))
+  for (const d of sealedDirs) fs.renameSync(path.join(ROOT, d), path.join(ROOT, d + '-aside'))
   let mine = null
   try { mine = secrets.masterKey() } catch (e) { mine = e }
-  fs.renameSync(path.join(ROOT, 'profiles-aside'), path.join(ROOT, 'profiles'))
+  for (const d of sealedDirs) fs.renameSync(path.join(ROOT, d + '-aside'), path.join(ROOT, d))
   check('a key made by another window a moment earlier is used, not overwritten',
     Buffer.isBuffer(mine) && mine.toString('base64') === theirs && items.get(keyKey).value === theirs, String(mine && mine.message))
   items.set(keyKey, savedKey)

@@ -54,6 +54,24 @@ check('a single icon renders as one', store.iconText('game') === '$(game)')
 check('friendly names only for icons that exist', Object.keys(page.ICON_NAMES).every((k) => k in page.ICONS))
 check('a pair of more than two is refused', !store.validIcon('cloud+zap+flame') && !store.validIcon('cloud+') && !store.validIcon('+zap'))
 
+console.log('\n-- the page\'s messages: field types --')
+check('a new account\'s look with no icon picked (icon: null) is let through',
+  page.fieldsOk({ type: 'answer', id: 3, value: '', color: 'auto', icon: null }))
+check('an edit with no icon (icon: null) is let through', page.fieldsOk({ type: 'edit', name: 'work', label: 'Work', icon: null, color: 'auto' }))
+check('a notice closed with its X (label: null) is let through', page.fieldsOk({ type: 'note', id: 4, label: null }))
+check('but a null label or name is refused on other messages', !page.fieldsOk({ type: 'edit', name: 'work', label: null }) &&
+  !page.fieldsOk({ type: 'note', id: 4, name: null }) && !page.fieldsOk({ type: 'constructor', label: null }))
+check('a name that is not a string is refused', !page.fieldsOk({ type: 'forget', name: null }) && !page.fieldsOk({ type: 'forget', name: ['a'] }))
+check('a label, folder, icon or colour of another type is refused', !page.fieldsOk({ label: 5 }) && !page.fieldsOk({ folder: {} }) &&
+  !page.fieldsOk({ icon: 3 }) && !page.fieldsOk({ color: true }))
+{
+  const js = fs.readFileSync(path.join(__dirname, '..', 'media', 'accounts.js'), 'utf8')
+  check('the page still sends the look\'s icon as it is (null when none is picked), which the check above lets through',
+    js.includes('let chosen = o.icon || null') && js.includes('answer({ value: v.label, color: v.color, icon: v.icon })'))
+  check('Move on a pinned chat or folder lists only the accounts the state says can take it (D3)',
+    /function movePinDialog[\s\S]{0,400}state\.pinReady[\s\S]{0,300}ready\.includes\(x\.name\)/.test(js))
+}
+
 console.log('\n-- the client script --')
 const js = fs.readFileSync(path.join(__dirname, '..', 'media', 'accounts.js'), 'utf8')
 check('innerHTML is used once, for the built-in SVG icons only', (js.match(/innerHTML/g) || []).length === 1 &&
@@ -62,10 +80,262 @@ check('nothing else turns a string into markup anywhere on the page (outerHTML, 
   !/outerHTML\s*\+?=(?!=)|insertAdjacentHTML|document\.write|DOMParser|createContextualFragment|srcdoc|parseFromString|setHTMLUnsafe/.test(js))
 check('account names, emails and folders go in as text', /text: a\.label/.test(js) && /text: p\.folder/.test(js))
 check('no eval, no Function, no network', !/\beval\(|new Function|fetch\(|XMLHttpRequest|WebSocket/.test(js))
+check('pinned chats have their own auto-continue choice (move, ask, wait, do nothing), saved like its neighbours, on their own row',
+  /const AC_PINNED = \[\s*\['move', [^\]]+\],\s*\['ask', [^\]]+\],\s*\['wait', [^\]]+\],\s*\['off', 'Do nothing', 'Leave the chat stopped'\],?\s*\]/.test(js) && /send\('autoContinue', \{ pinned: v \}\)/.test(js) &&
+  /kind === 'ac-pinned' \? pinnedMenu\(\)/.test(js) && /setting\('ac-pinned', /.test(js) &&
+  !/Chats in a pinned folder always wait for their own account/.test(js))
+check('the pinned chats\' row is always shown, under the main one, and Do nothing promises only chats that aren\'t pinned',
+  /const pinnedSteps = row\(' ac-pinned-steps',/.test(js) && /steps, (mainNote, )?pinnedSteps, (pinNote, )?waiting, (noRoom, )?how\)/.test(js) &&
+  /const PINNED_STEPS = \{ move: \['swap', 'Move to another account'\], ask: \['info', 'Ask me'\], wait: \['clock', 'Wait for its own account'\], off: \['x', 'Do nothing'\] \}/.test(js) &&
+  !/it continues nothing/.test(js) && /Set to Do nothing, it continues no chat that isn\\'t pinned/.test(js) &&
+  /\(w\.pinned && ac\.pinned === 'off'\) \|\| \(ac\.mode === 'off' && !\(w\.pinned && \(ac\.pinned !== 'wait' \|\| ac\.pinnedSet\)\)\) \? 'won\\'t continue at '/.test(js))
+check('the pinned chats\' first pick is stored even when it equals what is shown (no choice stored yet)',
+  /\(v\) => \{ if \(v !== ac\.pinned \|\| !ac\.pinnedSet\) send\('autoContinue', \{ pinned: v \}\) \}/.test(js))
+check('pinned chats that move choose which account: the most limit, my order, or the least limit left, on their own row, with Edit order for my order',
+  /const AC_PINNED_PICKS = \[\s*\['room', 'The account with the most limit', [^\]]+\],\s*\['order', 'The first account in my order', [^\]]+\],\s*\['least', 'The account with the least limit left', [^\]]+\],?\s*\]/.test(js) &&
+  /kind === 'ac-pinned-pick' \? pinnedPickMenu\(\)/.test(js) &&
+  /pinned === 'move' \? setting\('ac-pinned-pick', null, '· ' \+ PINNED_PICK_WORDS\[pinnedPick\]/.test(js) &&
+  /pinned === 'move' && ac\.pinnedPick === 'order' \? editOrder\('ac:pinned-order', \(\) => orderDialog\(null, false, true\)\)/.test(js))
+check('their first pick is stored even when it equals what is shown, and my order opens their own order',
+  /if \(v === 'order'\) orderDialog\(null, false, true\)\s*else if \(v !== ac\.pinnedPick \|\| !ac\.pinnedPickSet\) send\('autoContinue', \{ pinnedPick: v \}\)/.test(js) &&
+  /if \(pinned\) send\('autoContinue', \{ pinnedPick: 'order', pinnedOrder: order\.slice\(\), pinnedOff: \[\.\.\.off\]\.filter\(\(n\) => !order\.includes\(n\)\) \}\)/.test(js))
+check('the pinned order lists only accounts whose login works (new ones at the end, switched on), the others greyed with the reason (the switch is checked below)',
+  /const canPin = \(n\) => ready\.has\(n\) && accounts\.some/.test(js) && /ac\.pinnedReady/.test(js) && /ac\.pinnedOff/.test(js) &&
+  /if \(pinned\) order = order\.concat\(accounts\.filter\(\(a\) => canPin\(a\.name\) && !order\.includes\(a\.name\) && !off\.has\(a\.name\)\)/.test(js) &&
+  /on \? null : off\.has\(a\.name\) \? 'switched off' : 'needs signing in'/.test(js) && /text: 'Order for pinned chats'/.test(js))
+check('the summary reads with each choice', /const PINNED_PICK_WORDS = \{ room: 'most limit', order: 'in my order', least: 'least limit left' \}/.test(js))
+{
+  const a0 = js.indexOf('const AC_MODES = [')
+  const a1 = js.indexOf('function waitStrip(')
+  const node = (tag) => ({ tag, attrs: {}, kids: [], on: {}, className: '', textContent: '', nodeType: 1, style: { setProperty() {} },
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'value') this.value = String(v) },
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null },
+    addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f) },
+    append(...k) { this.kids.push(...k) }, replaceChildren(...k) { this.kids = k }, contains() { return false },
+    classList: { add() {} }, querySelector() { return null } })
+  const fh = (tag, props, ...kids) => {
+    const el = node(tag)
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === null || v === undefined || v === false) continue
+      if (k === 'class') el.className = v
+      else if (k === 'text') el.textContent = v
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+      else if (k !== 'style') el.setAttribute(k, v === true ? '' : v)
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid.nodeType ? kid : { nodeType: 3, textContent: String(kid), kids: [] })
+    return el
+  }
+  const all = (n) => [n].concat(...(n.kids || []).map(all))
+  const text = (n) => !n ? '' : (n.textContent || '') + (n.kids || []).map(text).join('')
+  const fire = (n, t) => (n.on[t] || []).forEach((f) => f({ currentTarget: n, detail: 0 }))
+  const env = { state: null, sent: [], opened: [], h: fh, icon: (n) => node('svg-' + n),
+    send(type, data) { env.sent.push(Object.assign({ type }, data)) },
+    toggleMenu(kind) { env.opened.push(kind) }, closeMenu() {}, switchDialog(x) { env.sent.push({ type: 'switchDialog', x }) },
+    dialog: null, closed: 0, showDialog(box) { env.dialog = box }, closeEdit() { env.closed++ }, pref: () => false, hueOf: () => 0, avatar: () => node('span'),
+    keyOf: () => null, slideCapture: () => null, slideRun() {}, uid: () => 'u1', CSS: { escape: (x) => x }, document: { activeElement: null } }
+  let lib = null
+  try {
+    lib = a0 > 0 && a1 > a0 ? new Function('env', 'with (env) { ' + js.slice(a0, a1) + '\nreturn { autoContinueSection, whenMenu, pinnedMenu, orderDialog } }')(env) : null
+  } catch (e) { lib = null }
+  const show = (ac) => {
+    env.state = { features: { autoContinue: true }, autoContinue: Object.assign({ mode: 'switch', pick: 'order', order: [], early: 85, pinned: 'move', pinnedPick: 'order' }, ac) }
+    env.sent = []
+    env.opened = []
+    try { return lib.autoContinueSection() } catch (e) { return node('section') }
+  }
+  const rows = (sec) => all(sec).filter((n) => /\bac-steps\b/.test(n.className))
+  const btns = (n) => all(n).filter((x) => x.tag === 'button')
+  const byMenu = (n, k) => all(n).find((x) => x.getAttribute && x.getAttribute('data-menu') === k + ':x')
+  const item = (menu, words) => all(menu).find((x) => x.getAttribute && /^menuitem/.test(x.getAttribute('role') || '') && text(x).startsWith(words))
+  const ariaOf = (n) => (n ? n.getAttribute('aria-label') : null)
+  const run = (f) => { try { return f() } catch (e) { return node('div') } }
+  const sliders = (menu) => all(menu).filter((x) => x.tag === 'input' && x.getAttribute('type') === 'range')
+
+  let sec = show({})
+  const [mainRow = node('div'), pinRow = node('div')] = rows(sec)
+  check('auto-continue has no Edit or Done button: the summary is the control', !!lib && rows(sec).length === 2 &&
+    !btns(sec).some((b) => /^(Edit|Done)$/.test(text(b).trim())) && !/acEditing|'ac:edit'/.test(js))
+  check('each setting step of the main row is a button that opens its own menu (when, what, using), with Edit order beside it for my order',
+    ['ac-when', 'ac-mode', 'ac-pick'].every((k) => { const b = byMenu(mainRow, k); if (!b || b.tag !== 'button' || b.getAttribute('aria-haspopup') !== 'menu') return false; fire(b, 'click'); return env.opened[env.opened.length - 1] === k }) &&
+    text(byMenu(mainRow, 'ac-when')).trim() === 'At 85% · weekly and Fable at 95%' && text(byMenu(mainRow, 'ac-mode')).trim() === 'Switch account' && text(byMenu(mainRow, 'ac-pick')).trim() === '· my order' &&
+    btns(mainRow).some((b) => b.getAttribute('data-fk') === 'ac:order' && text(b) === 'Edit order'))
+  check('a result is plain text, not a button ("Chat continues")', all(mainRow).some((n) => n.tag === 'span' && /\bstep\b/.test(n.className) && text(n) === 'Chat continues') &&
+    !btns(mainRow).some((b) => text(b).includes('Chat continues')))
+  check('screen readers hear each button\'s value and that it can be changed',
+    ariaOf(byMenu(mainRow, 'ac-when')) === 'When: at 85% of the limit, weekly and Fable at 95%. Change' &&
+    ariaOf(byMenu(mainRow, 'ac-mode')) === 'What to do: switch to a different account. Change' &&
+    ariaOf(byMenu(mainRow, 'ac-pick')) === 'Using: the first account in my order. Change' &&
+    ariaOf(byMenu(pinRow, 'ac-pinned-when')) === 'When a pinned chat: at its limit. Change' &&
+    ariaOf(byMenu(pinRow, 'ac-pinned')) === 'What a pinned chat does: move to another account. Change' &&
+    ariaOf(byMenu(pinRow, 'ac-pinned-pick')) === 'Which account for pinned chats: the first account in my order. Change')
+  check('the buttons are reached with Tab and opened with Enter or Space (real buttons, none taken out of the tab order); Escape closes the menu and gives focus back',
+    btns(sec).length >= 6 && btns(sec).every((b) => b.getAttribute('tabindex') === null) && /else if \(menu\) closeMenu\(true\)/.test(js) &&
+    /if \(refocus && document\.body\.contains\(m\.btn\)\) m\.btn\.focus/.test(js))
+  check('the pinned row has the same three parts, each a button with its menu, the when at its limit until picked (not the main share), and its own Edit order',
+    ['ac-pinned-when', 'ac-pinned', 'ac-pinned-pick'].every((k) => { const b = byMenu(pinRow, k); if (!b) return false; fire(b, 'click'); return env.opened[env.opened.length - 1] === k }) &&
+    text(byMenu(pinRow, 'ac-pinned-when')).trim() === 'Pinned chat at its limit' && text(byMenu(pinRow, 'ac-pinned')).trim() === 'Move to another account' &&
+    text(byMenu(pinRow, 'ac-pinned-pick')).trim() === '· in my order' && text(pinRow).includes('Chat continues') &&
+    btns(pinRow).some((b) => b.getAttribute('data-fk') === 'ac:pinned-order'))
+  sec = show({ pinnedEarly: null, pinnedEarlySet: true, pinned: 'off', pinnedSet: true })
+  const offRow = rows(sec)[1] || node('div')
+  check('a pinned row set to Do nothing reads "Pinned chat at its limit -> Do nothing", with no account to pick and no result',
+    !!offRow && text(byMenu(offRow, 'ac-pinned-when')).trim() === 'Pinned chat at its limit' && text(byMenu(offRow, 'ac-pinned')).trim() === 'Do nothing' &&
+    !byMenu(offRow, 'ac-pinned-pick') && !text(offRow).includes('Chat continues'))
+  show({ pinned: 'move', pinnedSet: true, pinnedEarly: null, pinnedEarlySet: true })
+  const pm = run(() => lib.pinnedMenu())
+  const nothing = item(pm, 'Do nothing')
+  if (nothing) fire(nothing, 'click')
+  check('the pinned "what" menu has Do nothing ("Leave the chat stopped"), and choosing it sends pinned: off',
+    !!nothing && text(nothing).includes('Leave the chat stopped') && JSON.stringify(env.sent) === '[{"type":"autoContinue","pinned":"off"}]')
+
+  {
+    const acc = (name, extra) => Object.assign({ name, label: name.toUpperCase() }, extra)
+    const open = (acx) => {
+      env.state = { accounts: [acc('a'), acc('b'), acc('c'), acc('d', { pinningOnly: false })], features: { autoContinue: true },
+        autoContinue: Object.assign({ mode: 'switch', pick: 'order', order: [], pinned: 'move', pinnedPick: 'order', pinnedReady: ['a', 'b', 'c'] }, acx) }
+      env.sent = []; env.dialog = null; env.closed = 0
+      try { lib.orderDialog(null, false, true) } catch (e) { env.dialog = null }
+      return env.dialog || node('div')
+    }
+    const orderRows = (dlg) => all(dlg).filter((n) => /\border-row\b/.test(n.className))
+    const nameOf = (r) => text(all(r).find((n) => /\bnm\b/.test(n.className)))
+    const sw = (r) => all(r).find((n) => n.tag === 'button' && n.getAttribute('role') === 'switch')
+    const names = (dlg) => orderRows(dlg).map(nameOf)
+    const saveOf = (dlg) => { const b = all(dlg).find((n) => n.tag === 'button' && text(n) === 'Save'); env.sent = []; fire(b, 'click'); return env.sent[0] }
+    let dlg = open({ pinnedOrder: ['b', 'a', 'c'] })
+    const rs = orderRows(dlg)
+    check('the pinned order shows the switch on each account that can take a pinned chat, on, and none on the one that can\'t (greyed with its reason)',
+      JSON.stringify(names(dlg)) === '["B","A","C","D"]' && rs.slice(0, 3).every((r) => sw(r) && sw(r).getAttribute('aria-checked') === 'true') &&
+      !sw(rs[3]) && /\boff\b/.test(rs[3].className) && text(rs[3]).includes('needs signing in'), JSON.stringify(names(dlg)))
+    check('its explanation says pinned chats move only to accounts switched on, in this order',
+      text(dlg).includes('Pinned chats move only to accounts switched on, in this order.'))
+    fire(sw(rs[1]), 'click')
+    let rs2 = orderRows(dlg)
+    check('switching an account off moves it below the others, greyed with "switched off" and its switch kept (off), the others stay in order',
+      JSON.stringify(names(dlg)) === '["B","C","A","D"]' && sw(rs2[2]) && sw(rs2[2]).getAttribute('aria-checked') === 'false' && /\boff\b/.test(rs2[2].className) &&
+      text(rs2[2]).includes('switched off') && !text(rs2[2]).includes('needs a pinning login') && !sw(rs2[3]), JSON.stringify(names(dlg)))
+    let sent = saveOf(dlg)
+    check('Save sends the order of the accounts switched on and the list of those switched off',
+      !!sent && sent.type === 'autoContinue' && sent.pinnedPick === 'order' && JSON.stringify(sent.pinnedOrder) === '["b","c"]' && JSON.stringify(sent.pinnedOff) === '["a"]', JSON.stringify(sent))
+    fire(sw(orderRows(dlg)[2]), 'click')
+    sent = saveOf(dlg)
+    check('switching it on again puts it back at the end of the order and out of the off list', JSON.stringify(sent.pinnedOrder) === '["b","c","a"]' && JSON.stringify(sent.pinnedOff) === '[]', JSON.stringify(sent))
+    dlg = open({ pinnedOrder: ['b', 'a', 'c', 'x'], pinnedOff: ['a', 'd', 'gone'] })
+    check('opened with an off list: those that can take a chat are shown off below the others, the rest of the list is ignored, the order is kept for the ones on',
+      JSON.stringify(names(dlg)) === '["B","C","A","D"]' && sw(orderRows(dlg)[2]).getAttribute('aria-checked') === 'false' && !sw(orderRows(dlg)[3]), JSON.stringify(names(dlg)))
+    dlg = open({ pinnedOrder: ['b', 'a'], pinnedOff: ['a'] })
+    check('a new account with a pinning login (not in the order, not in the off list) is on, at the end', JSON.stringify(names(dlg)) === '["B","C","A","D"]' &&
+      sw(orderRows(dlg)[1]).getAttribute('aria-checked') === 'true' && sw(orderRows(dlg)[2]).getAttribute('aria-checked') === 'false')
+    dlg = open({ pinnedOrder: ['a', 'b', 'c'] })
+    orderRows(dlg).slice(0, 3).forEach(() => fire(sw(orderRows(dlg)[0]), 'click'))
+    sent = saveOf(dlg)
+    check('all switched off can be saved: an empty order and all three in the off list', JSON.stringify(sent.pinnedOrder) === '[]' && JSON.stringify(sent.pinnedOff.slice().sort()) === '["a","b","c"]', JSON.stringify(sent))
+    env.state = { accounts: [acc('a'), acc('b')], features: { autoContinue: true }, autoContinue: { mode: 'switch', pick: 'order', order: ['a', 'b'] } }
+    env.sent = []; env.dialog = null
+    lib.orderDialog({ mode: 'switch' }, false, false)
+    const main = orderRows(env.dialog)
+    fire(sw(main[0]), 'click')
+    fire(all(env.dialog).find((n) => n.tag === 'button' && text(n) === 'Save'), 'click')
+    check('the main order\'s dialog is unchanged: its switch leaves an account out of the order and sends no off list',
+      main.length === 2 && JSON.stringify(env.sent[0]) === '{"type":"autoContinue","pick":"order","order":["b"],"mode":"switch"}', JSON.stringify(env.sent))
+  }
+
+  show({ weekly: 95, weeklySet: false })
+  let wm = run(() => lib.whenMenu())
+  let [, week] = sliders(wm)
+  check('the main "when" menu has the weekly share: a "Weekly limit" row, a 90-100 slider, at 95% by default',
+    !!week && week.getAttribute('min') === '90' && week.getAttribute('max') === '100' && week.value === '95' &&
+    text(wm).includes('Weekly limit') && text(wm).includes('at 95%') && text(wm).includes('The 5-hour limit switches at this share, the weekly limit at 95%, and Fable’s own weekly limit too.'))
+  if (week) { week.value = '100'; fire(week, 'input') }
+  check('at 100 it reads "only when the week runs out", in the value and the note', text(wm).includes('only when the week runs out') &&
+    text(wm).includes('the weekly limit only when the week runs out, and Fable’s own weekly limit too.') && !!week && week.getAttribute('aria-valuetext') === 'only when the week runs out')
+  if (week) fire(week, 'change')
+  check('let go, the slider sends weekly', JSON.stringify(env.sent) === '[{"type":"autoContinue","weekly":100}]', JSON.stringify(env.sent))
+  show({ weekly: 95, weeklySet: false })
+  wm = run(() => lib.whenMenu());
+  [, week] = sliders(wm)
+  if (week) fire(week, 'change')
+  check('the first pick is stored even when it equals what is shown', JSON.stringify(env.sent) === '[{"type":"autoContinue","weekly":95}]', JSON.stringify(env.sent))
+  show({ weekly: 95, weeklySet: true, pinnedWeekly: 95, pinnedWeeklySet: false, pinnedEarly: 85, pinnedEarlySet: false })
+  wm = run(() => lib.whenMenu(true))
+  const [five, pweek] = sliders(wm)
+  if (pweek) { pweek.value = '92'; fire(pweek, 'input'); fire(pweek, 'change') }
+  if (five) { five.value = '70'; fire(five, 'input'); fire(five, 'change') }
+  check('the pinned "when" menu sends pinnedWeekly and pinnedEarly, never the main ones',
+    JSON.stringify(env.sent) === '[{"type":"autoContinue","pinnedWeekly":92},{"type":"autoContinue","pinnedEarly":70}]', JSON.stringify(env.sent))
+  show({ pinnedEarly: null, pinnedEarlySet: false })
+  wm = run(() => lib.whenMenu(true))
+  const share = item(wm, 'Reaches a share of its limit')
+  const hits = item(wm, 'Hits its limit')
+  check('until picked, the pinned "when" menu has "Hits its limit" ticked, though the main row is at 85%',
+    !!hits && hits.getAttribute('aria-checked') === 'true' && !!share && share.getAttribute('aria-checked') === 'false')
+  if (share) fire(share, 'click')
+  if (hits) fire(hits, 'click')
+  check('its two choices send pinnedEarly (the share, in one click) or null for "hits its limit" (the first pick stored even when it equals what is shown)',
+    JSON.stringify(env.sent) === '[{"type":"autoContinue","pinnedEarly":80},{"type":"autoContinue","pinnedEarly":null}]', JSON.stringify(env.sent))
+  for (const was of ['wait', 'off']) {
+    const r = rows(show({ pinned: was, pinnedSet: true, pinnedEarly: 80, pinnedEarlySet: true }))[1] || node('div')
+    const wmx = run(() => lib.whenMenu(true))
+    check('a stored pinned share with ' + (was === 'wait' ? 'Wait for its own account' : 'Do nothing') + ' reads "Pinned chat at its limit", never "at 80%"',
+      text(byMenu(r, 'ac-pinned-when')).trim() === 'Pinned chat at its limit' && ariaOf(byMenu(r, 'ac-pinned-when')) === 'When a pinned chat: at its limit. Change' &&
+      (item(wmx, 'Hits its limit') || node('div')).getAttribute('aria-checked') === 'true', text(byMenu(r, 'ac-pinned-when')))
+  }
+
+  const choices = (menu) => all(menu).filter((x) => x.getAttribute && x.getAttribute('role') === 'menuitemradio').map((x) => text(x.kids[1].kids[0]))
+  show({ pinned: 'move', pinnedSet: true, pinnedEarly: 85, pinnedEarlySet: true })
+  check('at a share, the pinned "what" menu offers only "Move to another account" and "Ask me what to do"',
+    JSON.stringify(run(() => choices(lib.pinnedMenu()))) === '["Move to another account","Ask me what to do"]', JSON.stringify(run(() => choices(lib.pinnedMenu()))))
+  show({ pinned: 'move', pinnedSet: true, pinnedEarly: null, pinnedEarlySet: true })
+  check('at its limit it offers all four, Do nothing too', run(() => choices(lib.pinnedMenu())).length === 4)
+  for (const was of ['wait', 'off']) {
+    show({ pinned: was, pinnedSet: true, pinnedEarly: null, pinnedEarlySet: true })
+    wm = run(() => lib.whenMenu(true))
+    const sh = item(wm, 'Reaches a share of its limit')
+    if (sh) fire(sh, 'click')
+    check('a pinned share chosen while set to ' + (was === 'wait' ? 'Wait for its own account' : 'Do nothing') + ' turns it into moving, as the main row does',
+      JSON.stringify(env.sent) === '[{"type":"autoContinue","pinnedEarly":80,"pinned":"move"}]', JSON.stringify(env.sent))
+  }
+
+  const waitWords = (ac) => { const s = show(Object.assign({ waiting: [{ id: 'w1', title: 'A chat', at: '3:00 pm', pinned: true }] }, ac)); return text(all(s).find((n) => n.className === 'who')) }
+  check('a waiting pinned chat says it won\'t continue when the pinned choice is Do nothing',
+    waitWords({ mode: 'switch', pinned: 'off' }) === 'won\'t continue at 3:00 pm while this is set to Do nothing', waitWords({ mode: 'switch', pinned: 'off' }))
+  check('and still says when it continues with the pinned choice Move, under the main Do nothing', waitWords({ mode: 'off', pinned: 'move' }) === 'continues at 3:00 pm')
+  check('and says when it continues with Wait picked for pinned chats under the main Do nothing (the pinned choice decides)',
+    waitWords({ mode: 'off', pinned: 'wait', pinnedSet: true }) === 'continues at 3:00 pm', waitWords({ mode: 'off', pinned: 'wait', pinnedSet: true }))
+}
+{
+  const b0 = js.indexOf('const LIMIT_WORDS')
+  const b1 = js.indexOf('const inFilter')
+  let words = null
+  try {
+    words = new Function('clockText', js.slice(b0, b1) + '\nreturn logWords')((t) => 'T' + t)
+  } catch (e) { words = null }
+  const say = (e) => { try { return words(e) } catch (x) { return { title: '', why: String(x) } } }
+  const early = say({ kind: 'pinmove', chat: 'Fix tests', from: 'a', fromLabel: 'Work', to: 'b', toLabel: 'Home', limit: 'session', early: true, fromUsed: 86, threshold: 85 })
+  check('a pinned chat moved early reads as an early move, not as stopped at its limit',
+    early.title === 'Moved “Fix tests” early from Work to Home.' &&
+    early.why === 'Work reached 86% of its 5-hour limit (your share is 85%), so it moved before anything stopped. It stays pinned to Home.', JSON.stringify(early))
+  const wk = say({ kind: 'pinmove', chat: 'Fix tests', from: 'a', fromLabel: 'Work', to: 'b', toLabel: 'Home', limit: 'weekly', early: true, fromUsed: 96, threshold: 95, asked: true })
+  check('a weekly early move you chose reads so', wk.title === 'You chose to move “Fix tests” early from Work to Home.' &&
+    wk.why.startsWith('Work reached 96% of its weekly limit (your share is 95%)'), JSON.stringify(wk))
+  const old = say({ kind: 'pinmove', chat: 'Fix tests', from: 'a', fromLabel: 'Work', to: 'b', toLabel: 'Home', limit: 'session' })
+  check('a move at the limit still reads as stopped there', old.title === 'Moved “Fix tests” from Work to Home.' && old.why.startsWith('It stopped at Work’s 5-hour limit'), JSON.stringify(old))
+  check('a move by reopening doesn\'t say it carried on without restarting', !/without restarting/.test(old.why) && !/without restarting/.test(early.why))
+  const liveAt = say({ kind: 'pinmove', chat: 'Fix tests', from: 'a', fromLabel: 'Work', to: 'b', toLabel: 'Home', limit: 'session', live: true })
+  check('a live move at the limit says it carried on without restarting', liveAt.why === 'It stopped at Work’s 5-hour limit. It is pinned, so it moved to Home’s pinning login, ' +
+    'which had room, and stays pinned there. It carried on without restarting.', JSON.stringify(liveAt))
+  const liveEarly = say({ kind: 'pinmove', chat: 'Fix tests', from: 'a', fromLabel: 'Work', to: 'b', toLabel: 'Home', limit: 'session', early: true, fromUsed: 86, threshold: 85, live: true })
+  check('a live early move says it carried on without restarting', liveEarly.why === 'Work reached 86% of its 5-hour limit (your share is 85%), so it moved before anything stopped. ' +
+    'It stays pinned to Home. It carried on without restarting.', JSON.stringify(liveEarly))
+  const mix = say({ kind: 'seatmixup', line: 'After moving a chat from "a" to "b": the pinning folder of "b" holds the login of "a". Nothing was moved back.' })
+  check('a wrong login after a live move reads as its sentence, as a warning, with what to do', mix.tone === 'warn' &&
+    mix.title === 'After moving a chat from "a" to "b": the pinning folder of "b" holds the login of "a". Nothing was moved back.' &&
+    mix.why === 'Switcher changed nothing. Don’t sign in or out on these two accounts; send the Switcher’s Output lines.', JSON.stringify(mix))
+}
 console.log('\n-- the activity log --')
 const logBlock = js.slice(js.indexOf("let view = 'accounts'"), js.indexOf('function logButton'))
 const logCss = fs.readFileSync(path.join(__dirname, '..', 'media', 'accounts.css'), 'utf8')
-check('the log words every kind of entry the extension can send', ['switch', 'stop', 'wait', 'waitend', 'continue', 'phone', 'phonestart', 'keepalive', 'lastday', 'roomagain']
+check('the log words every kind of entry the extension can send', ['switch', 'stop', 'wait', 'waitend', 'continue', 'pinmove', 'phone', 'phonestart', 'keepalive', 'lastday', 'roomagain']
   .every((k) => new RegExp("case '" + k + "'").test(logBlock)))
 check('chat titles, accounts and message words in the log go in as text', /text: w\.title/.test(logBlock) && /text: w\.why/.test(logBlock) &&
   /text: w\.sub/.test(logBlock) && !/innerHTML/.test(logBlock))
@@ -125,8 +395,8 @@ check('"Switcher X is available. You have Y." at the top of the page, before eve
   /text: 'Switcher ' \+ u\.version \+ ' is available\. You have ' \+ u\.current \+ '\.'/.test(updBlock) &&
   js.indexOf('const u = s.update') < js.indexOf('if (s.registryError)'))
 check('its notes go in as text, never as HTML or a link', /text: String\(u\.notes\)/.test(updBlock) && !/href|innerHTML|u\.url/.test(updBlock))
-check('already on disk: one quiet line, "Restart extensions to finish updating to X.", with no buttons',
-  /u\.restart\) \{\s*(?:\/\/[^\n]*\n\s*)?out\.push\(h\('div', \{ class: 'muted upd-restart', text: 'Restart extensions to finish updating to ' \+ u\.version \+ '\.' \}\)\)\s*\} else if/.test(updBlock))
+check('already on disk: one quiet line, "Restart extensions to finish updating to X. Do it when no chat is working; nothing happens until you choose.", with no buttons (S66)',
+  /u\.restart\) \{\s*(?:\/\/[^\n]*\n\s*)?out\.push\(h\('div', \{ class: 'muted upd-restart', text: 'Restart extensions to finish updating to ' \+ u\.version \+ '\. Do it when no chat is working; nothing happens until you choose\.' \}\)\)\s*\} else if/.test(updBlock))
 check('three choices: Update, What\'s new, Later', ["{ label: 'Update',", "{ label: 'What’s new',", "{ label: 'Later',", "choice: 'later' }) }"].every((s) => updBlock.includes(s)), updBlock.slice(0, 200))
 check('"Updated to X" with its headlines as text, See all changes and a close button',
   /text: 'Updated to ' \+ w\.version/.test(updBlock) && /h\('li', \{ text: t(, title: t)? \}\)/.test(updBlock) &&
@@ -173,8 +443,8 @@ check('one builder, noticeEl, draws every notice', !!noticeFn && (js.match(/func
 check('no notice is built by hand: nothing makes an element with the class banner, note, alert, wait-strip or the old text and button classes',
   !/h\('div', \{ class: '(?:banner|note(?!-stack)|alert|wait-strip|note-text|note-actions|banner-actions)\b/.test(js))
 check('the corner notices, the sign-in alert, the Reopen now strip, every notice at the top of the page, While you were away and the phone pop-up\'s two notices all call it',
-  (js.match(/noticeEl\(\{/g) || []).length === 16 && /noticeEl\(\{[^\n]*cls: 'note'/.test(js) && /noticeEl\(\{ tone: 'bad', cls: 'float alert'/.test(js) &&
-  /noticeEl\(\{ cls: 'inline wait-strip'/.test(js) && (js.match(/cls: 'banner/g) || []).length === 10)
+  (js.match(/noticeEl\(\{/g) || []).length === 15 && /noticeEl\(\{[^\n]*cls: 'note'/.test(js) && /noticeEl\(\{ tone: 'bad', cls: 'float alert'/.test(js) &&
+  /noticeEl\(\{ cls: 'inline wait-strip'/.test(js) && (js.match(/cls: 'banner/g) || []).length === 8)
 const stackFn = (js.match(/function usageNotes\(a\) \{[\s\S]*?\n  \}\n/) || [''])[0]
 check('the sign-in alert is a strip in the usage strips stack (last, nearest the toggles, no X); the Reopen now strip stays inline',
   !!stackFn && stackFn.indexOf("cls: 'float alert'") > 0 && !/float alert[^\n]*onClose/.test(stackFn) && /showX \? strip\('u-extra'[\s\S]*,\n\s+signIn\)/.test(stackFn) &&
@@ -237,7 +507,10 @@ check('its knob sits the same distance from the top and bottom',
 check('and from the left when off as from the right when on',
   px(track, 'width') - px(knob, 'width') - px(knob, 'left') === px(knob, 'left') + shift)
 check('on whole pixels', [px(track, 'width'), px(track, 'height'), px(knob, 'width'), shift].every(Number.isInteger))
-check('the weekly reset is a countdown, with no date', !/dateText|MONTHS|ordinal/.test(js) && /'Resets in ' \+ u/.test(js))
+check('one style for reset times (S8): under a day "in 3 h 20 min (4:10 pm)", over a day "Thu 4:10 pm (in 3 days)"; no dates',
+  !/dateText|MONTHS|ordinal/.test(js) && /return u \? 'Resets ' \+ resetWords\(t\)/.test(js) &&
+  /return 'in ' \+ \[hr \? hr \+ ' h' : null, m \? m \+ ' min' : null\]\.filter\(Boolean\)\.join\(' '\) \+ ' \(' \+ clockText\(t\) \+ '\)'/.test(js) &&
+  /return clockText\(t\) \+ ' \(in ' \+ d \+ \(d === 1 \? ' day' : ' days'\) \+ '\)'/.test(js))
 check('cards are 300px or wider, three to a row at most on a wide page, 8px apart',
   /minmax\(min\(100%, 300px\), 1fr\)/.test(css) && /\.page \{ max-width: 1180px;/.test(css) && /\.grid \{ display: grid; gap: 8px;/.test(css))
 check('and may shrink to 250px only to keep two abreast (under 608px: two 300px cards and the gap)',
@@ -262,7 +535,7 @@ check('its tooltip says what pressing it does, with the matching drawing; its na
   /btn\.setAttribute\('aria-label', 'Compact view'\)/.test(js) && !/setAttribute\('aria-label', what\)/.test(js) &&
   /icon\(on \? 'unfold' : 'fold', 'sm'\)/.test(js) &&
   /\n    fold: '<path/.test(js) && /\n    unfold: '<path/.test(js))
-check('off by default, and saved as a page setting', /askSecondLogin: true, compact: false, validity: true \}/.test(js) &&
+check('off by default, and saved as a page setting', /confirmOrgSwitch: true, compact: false, validity: true \}/.test(js) &&
   /send\('setting', \{ key: 'compact', value: on \}\)/.test(js))
 check('reduced motion (the system\'s or VS Code\'s) changes the view at once',
   /matchMedia\('\(prefers-reduced-motion: reduce\)'\)\.matches/.test(js) && /vscode-reduce-motion/.test(js) &&
@@ -301,10 +574,34 @@ check('and "Automatic" keeps the colour picked from the name', /function autoCol
 check('only known colours are stored', store.validColor('teal') && !store.validColor('neon') && !store.validColor('') && !store.validColor(undefined))
 check('pinned folders show the account\'s avatar, a circle like everywhere else',
   /avatar\(a, 'avatar sm'\)/.test(js) && !/'square'/.test(js) && /border-radius: 50%/.test(ruleFor('.avatar')))
-check('an expired login shows no empty meters', /a\.needsLogin \? null : h\('div', \{ class: 'meters' \}/.test(js))
+check('an expired login shows no empty meters', /a\.needsLogin \? null : h\('div', \{ class: 'meters' \+ \(readOf\(a\)\.faded \? ' faded' : ''\) \}/.test(js))
 
-check('set to Do nothing, a waiting chat says it won\'t continue, not when it will',
-  js.includes("ac.mode === 'off' ? 'won\\'t continue at ' + w.at + ' while this is set to Do nothing'"))
+console.log('\n-- an account used for pinning only --')
+check('one login per account: the page has no second sign-in (no "Add account for pinning", "Use this login for pinning", "Pinning only", no second-login question, no banner or step asking for a pinning login)',
+  !/Add account for pinning|Use this login for pinning|'Pinning only|askSecondLogin|needs a pinning login|Add a pinning login|send\('addPinning'|send\('mainToPinning'/.test(js))
+check('any account whose login works can take pinned chats', /function pinningOk\(a\) \{ return !!a && !a\.needsLogin \}/.test(js))
+check('the gear menu has "Restore archived pinning logins…", and the extension answers it',
+  /send\('restoreArchived'\) \} \},\s*\n\s*icon\('history', 'sm'\), 'Restore archived pinning logins…'\)/.test(js) &&
+  /\n  restoreArchived: \(\) => restoreArchivedFlow\(\),\n/.test(fs.readFileSync(path.join(__dirname, '..', 'extension.js'), 'utf8')))
+check('and the extension answers that message with the move\'s flow',
+  /\n  mainToPinning: \(m\) => mainToPinningFlow\(m\.name\),\n/.test(fs.readFileSync(path.join(__dirname, '..', 'extension.js'), 'utf8')))
+check('its card has a Sign in button where Switch would be',
+  /: a\.pinningOnly\s*\n\s*\? h\('button', \{ class: 'btn soft switch-btn signin-btn', 'data-fk': 'signin:' \+ a\.name, title: PINNING_ONLY_TIP,\s*\n\s*'aria-label': 'Sign in again to ' \+ a\.label, onclick: \(\) => send\('relogin', \{ name: a\.name \}\) \}/.test(js))
+check('and so has its row in the list', /: a\.needsLogin \|\| a\.pinningOnly\s*\n\s*\? h\('button', \{ class: 'btn soft sm l-switch signin-btn'/.test(js))
+check('its card and row no longer say "Pinning only"', /text: who \|\| a\.name, title: a\.pinningOnly \? PINNING_ONLY_TIP : null/.test(js) && /const org = orgText\(a\.org\)\n/.test(js))
+check('its usage keeps showing (only an ended login hides the meters), and it has no ▶',
+  /function meterSpecs\(a, list\) \{\n    if \(a\.needsLogin\) return \[\]\n/.test(js) && /!a\.needsLogin && !a\.pinningOnly && !a\.noSession/.test(js))
+check('auto-continue\'s order leaves it out to begin with, and says why', /accounts\.filter\(\(a\) => !a\.needsLogin && !a\.pinningOnly\)/.test(js) && /a\.needsLogin \|\| a\.pinningOnly \? 'needs signing in' : null/.test(js))
+check('the pin panel shows no pinning login and offers no second sign-in', /const loginBox = null\n/.test(js) && !/'pp:use'|'pp:add'|'pp:signin'/.test(js))
+check('its validity line follows its pinning login (it has no main login)',
+  /const until = a\.pinningOnly \? \(a\.pinning && a\.pinning\.expiresAt\) : mainEnd\(a\)\n[\s\S]{0,120}if \(typeof until !== 'number' \|\| until <= 0\) return null[\s\S]{0,140}svg\.dataset\.main = String\(until\)/.test(js))
+check('a main login that has ended or was turned down (needsLogin) draws no validity line and its hover says ended, not the days its end date still shows',
+  /const mainEnd = \(a\) => \(a\.needsLogin && !a\.pinningOnly \? 0 : a\.loginExpiresAt\)/.test(js) &&
+  (js.match(/const days = loginWords\(mainEnd\(a\), pinField\(a\)\)/g) || []).length === 2 && !/loginWords\(a\.loginExpiresAt/.test(js) &&
+  /'data-main': typeof mainEnd\(a\) === 'number' \? String\(mainEnd\(a\)\) : null/.test(js))
+
+check('set to Do nothing, a waiting chat says it won\'t continue, not when it will (a pinned one when its own choice is Do nothing, or a Wait not picked for it with the main Do nothing)',
+  js.includes("(w.pinned && ac.pinned === 'off') || (ac.mode === 'off' && !(w.pinned && (ac.pinned !== 'wait' || ac.pinnedSet))) ? 'won\\'t continue at ' + w.at + ' while this is set to Do nothing'"))
 
 console.log('\n-- wording --')
 const root = path.join(__dirname, '..')
@@ -675,6 +972,101 @@ console.log('\n-- the tour --')
     /Example accounts, shown for this tour\./.test(pageJs) && /These are example accounts, only for this tour\./.test(pageJs) && !/—|–/.test(pageJs.slice(e0, e1)))
   check('the welcome says in one short line that the tour uses example accounts, when it will', /fewAccounts\(\) \? h\('p', \{ class: 'welcome-foot welcome-ex', text: 'The tour shows example accounts while it runs, so you can see each feature at work\.' \}\) : null/.test(pageJs))
 }
+
+{
+  const b0 = js.indexOf('function labelsOf(')
+  const b1 = js.indexOf('function pinsSection(')
+  const node = (tag) => ({ tag, attrs: {}, kids: [], on: {}, className: '', textContent: '', value: '', nodeType: 1,
+    setAttribute(k, v) { this.attrs[k] = String(v) }, addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f) },
+    append(...k) { this.kids.push(...k) }, replaceChildren(...k) { this.kids = k }, focus() {} })
+  const fh = (tag, props, ...kids) => {
+    const el = node(tag)
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === null || v === undefined || v === false) continue
+      if (k === 'class') el.className = v
+      else if (k === 'text') el.textContent = v
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+      else el.setAttribute(k, v)
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid.nodeType ? kid : { nodeType: 3, textContent: String(kid), kids: [] })
+    return el
+  }
+  const all = (n) => [n].concat(...(n.kids || []).map(all))
+  const text = (n) => !n ? '' : (n.textContent || '') + (n.kids || []).map(text).join('')
+  const fire = (n, t) => (n.on[t] || []).forEach((f) => f({ currentTarget: n, stopPropagation() {}, preventDefault() {}, key: 'Enter' }))
+  const env = { state: null, sent: [], dialog: null, closed: 0, h: fh, icon: (n) => node('svg-' + n), uid: () => 'u1',
+    send(type, data) { env.sent.push(Object.assign({ type }, data)) }, showDialog(box) { env.dialog = box }, closeEdit() { env.closed++ },
+    xBtn: () => node('button') }
+  let lib = null
+  try {
+    lib = b0 > 0 && b1 > b0 ? new Function('env', 'with (env) { ' + js.slice(b0, b1) + '\nreturn { labelLine, labelDialog, labelBtn } }')(env) : null
+  } catch (e) { lib = null }
+  check('move labels: the page has the label line and its editor', !!lib)
+  if (lib) {
+    env.state = { accounts: [] }
+    check('move labels: no line where auto-continue is not (no labels in the state)', lib.labelLine('account', 'work', 'Work') === null)
+    env.state = { labels: { accounts: { work: ['Fable', 'Client work'] }, chats: { 'chat-0001': ['Opus'] }, folders: {}, all: ['Fable', 'Client work', 'Opus'] } }
+    const line = lib.labelLine('account', 'work', 'Work')
+    check('move labels: an account card\'s line names its labels', text(line).includes('Fable · Client work') && line.attrs['data-fk'] === 'labels:account:work')
+    const none = lib.labelLine('folder', 'C:\\p', 'p')
+    check('move labels: with none, the line offers to add one', /\bnone\b/.test(none.className) && text(none).includes('Add a move label'))
+    fire(lib.labelLine('chat', 'chat-0001', 'Pricing page'), 'click')
+    const d = env.dialog
+    check('move labels: a click opens the editor, titled with the pin', !!d && text(d).includes('Move labels: Pricing page') && text(d).includes('This chat moves only to accounts that share one of its labels.'))
+    const input = all(d).find((n) => n.tag === 'input')
+    input.value = '  Client   work '
+    fire(all(d).find((n) => n.tag === 'button' && text(n) === 'Add'), 'click')
+    input.value = 'opus'
+    fire(input, 'keydown')
+    fire(all(d).find((n) => n.attrs['aria-label'] === 'Remove the label Opus'), 'click')
+    fire(all(d).find((n) => n.tag === 'button' && text(n) === '+ Fable'), 'click')
+    fire(all(d).find((n) => n.tag === 'button' && text(n) === 'Save'), 'click')
+    const sent = env.sent.find((m) => m.type === 'setLabels')
+    check('move labels: the editor adds (tidied, once whatever the case), removes, offers the labels in use, and saves them',
+      !!sent && sent.kind === 'chat' && sent.key === 'chat-0001' && JSON.stringify(sent.labels) === '["Client work","Fable"]' && env.closed === 1, JSON.stringify(sent))
+    const withL = lib.labelBtn({ name: 'work', label: 'Work' })
+    const countOf = (b) => all(b).find((n) => /\blabel-count\b/.test(n.className))
+    check('move labels: a card with labels has a counter on its tag button, and its tooltip names them',
+      /\bhas\b/.test(withL.className) && !!countOf(withL) && countOf(withL).textContent === '2' && withL.attrs.title.includes('Fable · Client work'),
+      withL.className + ' / ' + withL.attrs.title)
+    const noL = lib.labelBtn({ name: 'home', label: 'Home' })
+    check('move labels: a card with none has a plain tag button, no counter', !/\bhas\b/.test(noL.className) && !countOf(noL) && noL.attrs.title === 'Add a move label')
+  }
+  const cardFn = js.slice(js.indexOf('function card('), js.indexOf('function card(') > 0 ? js.indexOf('\n  }\n', js.indexOf('function card(')) : 0)
+  check('move labels: an account card has no label line (its height is the same with labels or without); its tag button is in its top row',
+    cardFn.length > 0 && !/labelLine\(/.test(cardFn) && /labelBtn\(a\)/.test(cardFn), String(cardFn.length))
+  check('move labels: on each pinned folder and each pinned chat',
+    /labelLine\('folder', p\.folder, folderName\(p\.folder\)\)/.test(js) && /labelLine\('chat', c\.id, title\)/.test(js))
+  check('move labels: the tag button with labels has the pin button\'s blue and its badge',
+    /\.icon-btn\.label-btn\.has \{[^}]*var\(--primary\) 16%/.test(css) && /\.pin-count \{/.test(css))
+}
+
+console.log('\n-- 1.7 FL: a meter for each model\'s own weekly limit, and "no room" in Auto-continue --')
+{
+  const m0 = js.indexOf('  function meterSpecs(a, list) {')
+  const m1 = js.indexOf('  function patchMeters() {', m0)
+  let specs = null
+  try {
+    specs = m0 > 0 && m1 > m0 ? new Function('modelName', js.slice(m0, m1) + '\nreturn meterSpecs')((l) => (l && l.model && l.model !== 'scoped' ? l.model : 'Fable')) : null
+  } catch (e) { specs = null }
+  const L = (p, model) => ({ percent: p, resetsAt: '2026-12-12T00:00:00Z', model })
+  const card = (extra) => { try { return specs(Object.assign({ name: 'hr', session: L(40), weekly: L(70) }, extra)) } catch (e) { return [] } }
+  const two = card({ scoped: L(100, 'Fable'), scopedAll: [L(100, 'Fable'), L(10, 'Opus')] })
+  check('a card shows a meter for each model\'s weekly limit, by name, between the 5-hour and weekly ones (each with its reset time)',
+    two.map((m) => m[1]).join(',') === '5h Session,Fable weekly,Opus weekly,Weekly' && two[1][0] === 'hr:Fable:model' && two[2][2].percent === 10, JSON.stringify(two.map((m) => m[0])))
+  const one = card({ scoped: L(95, 'Fable'), scopedAll: [L(95, 'Fable')] })
+  check('one model\'s limit: one meter, as before', one.map((m) => m[0]).join(',') === 'hr:5h,hr:model,hr:wk')
+  check('a list row keeps one bar for the fullest', card ? (() => { try { return specs({ name: 'hr', session: L(40), weekly: L(70), scoped: L(100, 'Fable'), scopedAll: [L(100, 'Fable'), L(10, 'Opus')] }, true).length === 3 } catch (e) { return false } })() : false)
+  check('the model row says its reset time like the Weekly row, not only once used up',
+    /classList\.contains\('mdl'\)\) \{[^}]*const t = miniWhen\(limit\)/.test(js))
+  check('four meters sit side by side, two by two on a narrow card', /\.meters:has\(> \.meter:nth-child\(4\)\) \{ grid-template-columns: repeat\(4, 1fr\)/.test(css))
+  const four = /@container card \(max-width: (\d+)px\) \{\s*\.meters:has\(> \.meter:nth-child\(4\)\) \.m-long \{ display: none; \}\s*\.meters:has\(> \.meter:nth-child\(4\)\) \.m-short \{ display: inline; \}/.exec(css)
+  check('FL2: with four meters, "5h Session" reads "5h" on cards up to about 460px wide, so it is never cut', !!four && Number(four[1]) >= 440,
+    four ? four[1] : 'no rule')
+  check('Auto-continue says when no account had room for the chats near a limit',
+    /ac\.noRoom\.map\(/.test(js) && /'No account has room for its chats' \+ \(n\.blocking \? ' \(' \+ n\.blocking \+ '\)' : ''\) \+ ', so they stay until the limit \(since ' \+ n\.since \+ '\)'/.test(js) && /steps, mainNote, pinnedSteps, pinNote, waiting, noRoom, how\)/.test(js))
+}
+require('./page-qol.js')(js, css, check)
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed')
 assert.strictEqual(failed, 0, 'page tests failed')

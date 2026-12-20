@@ -49,6 +49,7 @@ function signIn(email, uuid, tag, expiresInMs) {
   fs.writeFileSync(cfgPath, JSON.stringify({ ...prev, oauthAccount: { emailAddress: email, accountUuid: uuid, organizationName: 'Acme' } }))
 }
 const saved = (name) => profiles.readPayload(ROOT, name).credentials.claudeAiOauth
+const autoT = require('../lib/autocontinue')
 const meta = (name) => profiles.readMeta(ROOT, name)
 
 async function main() {
@@ -219,7 +220,25 @@ async function main() {
   check('stored under its account id', usage.readCacheForKey(ROOT, 'uuid-a').session.percent === 7)
   reset()
   r = await tracker.poll(ROOT, 'alpha')
-  check('not again within 15 min', r.skipped === 'fresh' && calls.fetch.length === 0)
+  check('not again at once', r.skipped === 'fresh' && calls.fetch.length === 0)
+  r = await tracker.poll(ROOT, 'alpha', { now: Date.now() + 3 * 60e3 })
+  check('nor 3 minutes later', r.skipped === 'fresh' && calls.fetch.length === 0, JSON.stringify(r))
+  r = await tracker.poll(ROOT, 'alpha', { now: Date.now() + 2 * 60e3, everyMs: tracker.POLL_BUSY_MS })
+  check('an account a pinned chat runs on is read again after 2 minutes', r.polled === true && calls.fetch.length === 1, JSON.stringify(r))
+  r = await tracker.poll(ROOT, 'alpha', { now: Date.now() + 4.6 * 60e3 })
+  check('every account once its 5 minutes are nearly up (a round reads one account after another)', r.polled === true && calls.fetch.length === 2, JSON.stringify(r))
+  {
+    const seen = []
+    const was = tracker._test.transport.fetchUsage
+    tracker._test.transport.fetchUsage = async (t) => { seen.push(t); return fresh(7, 2) }
+    usage.writeCacheForKey(ROOT, 'uuid-a', fresh(7, 2).utilization, Date.now() - 3 * 60e3)
+    usage.writeCacheForKey(ROOT, 'uuid-c', fresh(7, 2).utilization, Date.now() - 2 * 60e3)
+    await tracker.tick(ROOT, { busy: new Set(['alpha']) })
+    tracker._test.transport.fetchUsage = was
+    check('a round reads a busy account 3 minutes on, and leaves an idle one read 2 minutes ago', seen.includes('AT-A9') && !seen.some((t) => /^AT-C/.test(t)), seen.join(','))
+    usage.writeCacheForKey(ROOT, 'uuid-c', fresh(7, 2).utilization, 1)
+  }
+  reset()
   r = await tracker.poll(ROOT, 'beta', { force: true })
   check('the live account is never polled', r.skipped === 'live' && calls.fetch.length === 0)
   const g = profiles.readPayload(ROOT, 'gamma')
@@ -229,19 +248,128 @@ async function main() {
   profiles.updateCredentials(ROOT, 'gamma', g.credentials)
   reset(); fetchReply = { ok: false, rateLimited: true, retryAfterMs: 60e3 }
   r = await tracker.poll(ROOT, 'gamma')
+  check('an account whose token could not be used is not tried again at once', r.skipped === 'fresh' && calls.fetch.length === 0, JSON.stringify(r))
+  r = await tracker.poll(ROOT, 'gamma', { now: Date.now() + 5 * 60e3 })
   check('a 429 pauses that account', r.failed === 'rate-limited' && usage.pausedUntil(ROOT, 'uuid-c') > Date.now())
   reset()
   r = await tracker.poll(ROOT, 'gamma', { force: true })
   check('nothing is sent while paused, even forced', r.skipped === 'paused' && calls.fetch.length === 0)
-  r = await tracker.poll(ROOT, 'gamma', { now: Date.now() + 2 * 60e3 })
+  r = await tracker.poll(ROOT, 'gamma', { now: Date.now() + 5 * 60e3 })
   check('and it resumes once the pause is over', r.polled === true || r.failed === 'rate-limited', JSON.stringify(r))
+
+  console.log('\n-- one reading after a time, by whichever window comes first (poll after, for "has room again") --')
+  {
+    profiles.writeMeta(ROOT, 'alpha', { ...profiles.readMeta(ROOT, 'alpha'), needsLogin: false })
+    usage.pauseUntil(ROOT, 'uuid-a', 0)
+    const resetAt = Date.now() - 10e3
+    usage.writeCacheForKey(ROOT, 'uuid-a', fresh(100, -1).utilization, resetAt - 50e3)
+    reset(); fetchReply = fresh(3, 5)
+    r = await tracker.poll(ROOT, 'alpha', { after: resetAt })
+    check('a reading older than the time asked is read now, though not due on its interval', r.polled === true && calls.fetch.length === 1, JSON.stringify(r))
+    r = await tracker.poll(ROOT, 'alpha', { after: resetAt })
+    check('a second window asking the same finds it in the shared cache, with no request', r.skipped === 'fresh' && calls.fetch.length === 1, JSON.stringify(r))
+    check('and the reading saved is the one after the time', usage.readRawCacheForKey(ROOT, 'uuid-a').fetchedAtMs >= resetAt && usage.readCacheForKey(ROOT, 'uuid-a').session.percent === 3)
+    usage.writeCacheForKey(ROOT, 'uuid-a', fresh(100, -1).utilization, resetAt - 50e3)
+    usage.pauseUntil(ROOT, 'uuid-a', Date.now() + 60e3)
+    reset()
+    r = await tracker.poll(ROOT, 'alpha', { after: resetAt })
+    check('nothing is sent during a "too many requests" pause', r.skipped === 'paused' && calls.fetch.length === 0, JSON.stringify(r))
+    usage.pauseUntil(ROOT, 'uuid-a', 0)
+    const release = locks.tryAcquire(ROOT, 'usage-uuid-a', 60e3)
+    r = await tracker.poll(ROOT, 'alpha', { after: resetAt })
+    release()
+    check('while another window reads it, this one waits (busy), with no request', r.skipped === 'busy' && calls.fetch.length === 0, JSON.stringify(r))
+    r = await tracker.poll(ROOT, 'beta', { after: resetAt })
+    check('the live account is never read this way', r.skipped === 'live' || r.skipped === 'fresh', JSON.stringify(r))
+    check('no request for the live account', calls.fetch.length === 0)
+  }
+
+  console.log('\n-- readings spread over the interval, by account --')
+  {
+    const E = tracker.POLL_EVERY_MS
+    const offs = [0, 1, 2, 3, 4].map((i) => tracker.slotOffset({ i, n: 5 }, E))
+    check('five accounts get five times a minute apart in the 5 minutes', offs.join(',') === [30e3, 90e3, 150e3, 210e3, 270e3].join(','), offs.join(','))
+    const base = 1000 * E
+    check('an account is due at its own time in the interval, not before',
+      tracker.readingDue(base - E + 30e3, base + 29e3, E, { i: 0, n: 5 }) === false && tracker.readingDue(base - E + 30e3, base + 30e3, E, { i: 0, n: 5 }) === 'due')
+    check('another account at its own, later time', tracker.readingDue(base - E + 90e3, base + 30e3, E, { i: 1, n: 5 }) === false &&
+      tracker.readingDue(base - E + 90e3, base + 90e3, E, { i: 1, n: 5 }) === 'due')
+    check('a reading under half an interval old waits for the next time (a manual Update just before)',
+      tracker.readingDue(base + 10e3, base + 30e3, E, { i: 0, n: 5 }) === false && tracker.readingDue(base + 10e3, base + E + 30e3, E, { i: 0, n: 5 }) === 'due')
+    check('one an interval and a half old is overdue at once', tracker.readingDue(base - 1.5 * E, base, E, { i: 4, n: 5 }) === 'overdue')
+    check('without a time of its own, as before: once nearly an interval old', tracker.readingDue(base, base + E - 31e3, E) === false && tracker.readingDue(base, base + E - 30e3, E) === 'due')
+    const clear = (k) => { for (const f of [usage.cachePathForKey(ROOT, k), path.join(ROOT, 'usage', k + '.tried'), path.join(ROOT, 'usage', k + '.pause')]) fs.rmSync(f, { force: true }) }
+    clear('uuid-a'); clear('uuid-c')
+    profiles.writeMeta(ROOT, 'alpha', { ...profiles.readMeta(ROOT, 'alpha'), needsLogin: false })
+    const seen = []
+    const was = tracker._test.transport.fetchUsage
+    tracker._test.transport.fetchUsage = async (t) => { seen.push(t); return fresh(7, 2) }
+    await tracker.pollDue(ROOT, {})
+    const firstLook = seen.length
+    await tracker.pollDue(ROOT, {})
+    tracker._test.transport.fetchUsage = was
+    check('accounts with no reading yet are read one per look, not all at once', firstLook === 1 && seen.length === 2, seen.join(','))
+    tracker._test.transport.fetchUsage = async (t) => { seen.push(t); return { ok: false, reason: 'server returned HTTP 500' } }
+    const before = seen.length
+    clear('uuid-a'); clear('uuid-c')
+    await tracker.pollDue(ROOT, {})
+    await tracker.pollDue(ROOT, {})
+    await tracker.pollDue(ROOT, {})
+    tracker._test.transport.fetchUsage = was
+    check('a failing reading is tried once, not at every look', seen.length - before === 2, String(seen.length - before))
+    clear('uuid-a'); clear('uuid-c')
+    usage.writeCacheForKey(ROOT, 'uuid-a', fresh(7, 2).utilization, Date.now())
+  }
+  {
+    const resets = new Date(Date.now() + 2 * H).toISOString()
+    const lim = (s) => ({ limits: [{ kind: 'session', percent: s, resets_at: resets }, { kind: 'weekly_all', percent: 10, resets_at: new Date(Date.now() + 100 * H).toISOString() }] })
+    usage.writeCacheForKey(ROOT, 'uuid-pace', lim(60), Date.now() - 2 * 60e3)
+    usage.writeCacheForKey(ROOT, 'uuid-pace', lim(61), Date.now() - 2 * 60e3 + 5000)
+    usage.writeCacheForKey(ROOT, 'uuid-pace', lim(80), Date.now())
+    const p = usage.readCacheForKey(ROOT, 'uuid-pace').pace
+    check('the pace is told from the reading two minutes before (about 10% a minute)', Math.round(p.session) === 10 && p.weekly === 0, JSON.stringify(p))
+    usage.writeCacheForKey(ROOT, 'uuid-pace2', lim(90), Date.now() - 2 * 60e3)
+    usage.writeCacheForKey(ROOT, 'uuid-pace2', { limits: [{ kind: 'session', percent: 3, resets_at: new Date(Date.now() + 5 * H).toISOString() }] }, Date.now())
+    check('a new 5-hour window between the readings: no pace', usage.readCacheForKey(ROOT, 'uuid-pace2').pace.session === null)
+    const wkR = new Date(Date.now() + 90 * H).toISOString()
+    const withModels = (f, o) => ({ limits: [{ kind: 'session', percent: 5, resets_at: resets }, { kind: 'weekly_all', percent: 40, resets_at: wkR },
+      { kind: 'weekly_scoped', percent: f, resets_at: wkR, scope: { model: { display_name: 'Fable' } } },
+      { kind: 'weekly_scoped', percent: o, resets_at: wkR, scope: { model: { display_name: 'Opus' } } }] })
+    usage.writeCacheForKey(ROOT, 'uuid-pace3', withModels(86, 10), Date.now() - 2 * 60e3)
+    usage.writeCacheForKey(ROOT, 'uuid-pace3', withModels(92, 10), Date.now())
+    const p3 = usage.readCacheForKey(ROOT, 'uuid-pace3').pace
+    check('each model\'s weekly limit has its own pace, by its name (Fable 3% a minute, Opus 0)',
+      Math.round(p3.scoped.Fable) === 3 && p3.scoped.Opus === 0, JSON.stringify(p3))
+  }
 
   console.log('\n-- the table --')
   usage.writeCacheForKey(ROOT, 'uuid-c', { limits: [
     { kind: 'session', percent: 90, resets_at: new Date(Date.now() - H).toISOString() },
     { kind: 'weekly_all', percent: 40, resets_at: new Date(Date.now() + 50 * H).toISOString() },
+    { kind: 'weekly_scoped', percent: 12, scope: { model: { display_name: 'Opus' } }, resets_at: new Date(Date.now() + 60 * H).toISOString() },
+    { kind: 'weekly_scoped', percent: 97, scope: { model: { display_name: 'Fable' } }, resets_at: new Date(Date.now() + 70 * H).toISOString() },
+    { kind: 'weekly_scoped', percent: 50, scope: { surface: 'slack' }, resets_at: new Date(Date.now() + 70 * H).toISOString() },
   ] }, Date.now() - 3 * H)
   const rows = tracker.snapshot(ROOT)
+  {
+    const readingsT = require('../lib/readings')
+    readingsT.record(ROOT, 'gamma', { ok: false, status: 0, reason: 'network error' })
+    readingsT.record(ROOT, 'alpha', { ok: false, status: 0, reason: 'network error' })
+    const again = tracker.snapshot(ROOT)
+    const g2 = again.find((x) => x.name === 'gamma')
+    const a2 = again.find((x) => x.name === 'alpha')
+    check('failing, figures 3 h old: stale, too old to switch on; failing with fresh figures: not',
+      g2.stale === true && g2.staleWhy === 'failing' && a2.stale === false && a2.staleWhy === null, JSON.stringify([g2.stale, g2.staleWhy, a2.stale, a2.staleWhy]))
+    check('and gamma is no target then (an Opus chat would have room on fresh figures)', !autoT.hasPinRoom(g2, 'session', 'claude-opus-5-5') && autoT.hasPinRoom({ ...g2, stale: false }, 'session', 'claude-opus-5-5'))
+    readingsT.record(ROOT, 'gamma', { ok: true })
+    readingsT.record(ROOT, 'alpha', { ok: true })
+  }
+  {
+    const g = rows.find((x) => x.name === 'gamma')
+    check('every per-model limit is kept, each with its model, fullest first; the top one stays the meter\'s',
+      g.scoped.model === 'Fable' && g.scoped.percent === 97 && g.scopedAll.length === 3 &&
+      g.scopedAll.map((l) => l.model + ':' + l.percent).join(',') === 'Fable:97,scoped:50,Opus:12', JSON.stringify(g.scopedAll))
+  }
   check('one row per saved account', rows.length === 3, rows.map((x) => x.name).join(','))
   check('live account first', rows[0].name === 'beta' && rows[0].active)
   const gammaRow = rows.find((x) => x.name === 'gamma')
@@ -320,6 +448,71 @@ async function main() {
     clicked.some((x) => x.name === 'gamma' && x.skipped === 'paused') || usage.pausedUntil(ROOT, 'uuid-c') <= Date.now())
   check('no step throws', res.every((x) => !(x.failed === 'error')), JSON.stringify(res.filter((x) => x.failed === 'error')))
 
+  console.log('\n-- one person in two organizations: two accounts, two usage readings (RS1-2, RS3-1) --')
+  {
+    const cfg = path.join(HOME, '.claude.json')
+    const withOrg = (org) => { const j = JSON.parse(fs.readFileSync(cfg, 'utf8')); j.oauthAccount.organizationUuid = org; fs.writeFileSync(cfg, JSON.stringify(j)) }
+    const fakeAt = (pct) => ({ fetchedAtMs: Date.now() - 2 * H, utilization: fresh(pct, 2).utilization })
+    fs.mkdirSync(path.join(ROOT, 'usage'), { recursive: true })
+    fs.writeFileSync(path.join(ROOT, 'usage', 'uuid-p.json'), JSON.stringify(fakeAt(55)))
+    fs.writeFileSync(path.join(ROOT, 'usage', 'uuid-s.json'), JSON.stringify(fakeAt(33)))
+    signIn('p@example.com', 'uuid-p', 'P', 8 * H); withOrg('org-personal'); profiles.capture(ROOT, 'personal')
+    signIn('p@example.com', 'uuid-p', 'T', 8 * H); withOrg('org-team'); profiles.capture(ROOT, 'team')
+    signIn('s@example.com', 'uuid-s', 'S', 8 * H); withOrg('org-solo'); profiles.capture(ROOT, 'solo')
+    signIn('z@example.com', 'uuid-z', 'Z', 8 * H)
+    check('two saved accounts for the two organizations', profiles.list(ROOT).filter((p) => p.name === 'personal' || p.name === 'team').length === 2)
+    check('the live usage key names the organization', usage.keyOf('uuid-p', 'org-team') === 'uuid-p_org-team' && usage.legacyKey('uuid-p_org-team') === 'uuid-p')
+    const was = tracker._test.transport.fetchUsage
+    tracker._test.transport.fetchUsage = async (t) => (t === 'AT-P' ? fresh(10, 2) : t === 'AT-T' ? fresh(95, 2) : fresh(1, 2))
+    try {
+      await tracker.poll(ROOT, 'personal', { force: true })
+      await tracker.poll(ROOT, 'team', { force: true })
+    } finally { tracker._test.transport.fetchUsage = was }
+    const rows = tracker.snapshot(ROOT)
+    const row = (n) => rows.find((x) => x.name === n)
+    check('each organization shows its own reading', row('personal').session.percent === 10 && row('team').session.percent === 95,
+      row('personal').session.percent + ' / ' + row('team').session.percent)
+    check('each has its own file', fs.existsSync(path.join(ROOT, 'usage', 'uuid-p_org-personal.json')) && fs.existsSync(path.join(ROOT, 'usage', 'uuid-p_org-team.json')))
+    const prevOf = (k) => JSON.parse(fs.readFileSync(path.join(ROOT, 'usage', k + '.json'), 'utf8')).prev
+    check('the old shared reading was given to neither (it was whichever was read last)', !prevOf('uuid-p_org-personal') && !prevOf('uuid-p_org-team'))
+    check('an account alone on its uuid keeps its older reading (carried over once)', row('solo').session && row('solo').session.percent === 33 &&
+      fs.existsSync(path.join(ROOT, 'usage', 'uuid-s_org-solo.json')) && fs.existsSync(path.join(ROOT, 'usage', 'uuid-s.json')), JSON.stringify(row('solo').session))
+    usage.pauseUntil(ROOT, 'uuid-p_org-team', Date.now() + H)
+    let r1 = await tracker.poll(ROOT, 'personal', { force: true })
+    let r2 = await tracker.poll(ROOT, 'team', { force: true })
+    check('a pause on one organization leaves the other', r1.skipped !== 'paused' && r2.skipped === 'paused', JSON.stringify([r1, r2]))
+    usage.pauseUntil(ROOT, 'uuid-s', Date.now() + H)
+    r1 = await tracker.poll(ROOT, 'solo', { force: true })
+    check('a pause an older build wrote under the uuid alone is honoured', r1.skipped === 'paused', JSON.stringify(r1))
+    signIn('p@example.com', 'uuid-p', 'P', 8 * H); withOrg('org-personal')
+    const k1 = usage.accountKey(null)
+    withOrg('org-team')
+    check('the live key changes with the organization (the "account changed" check sees it)', k1 === 'uuid-p_org-personal' && usage.accountKey(null) === 'uuid-p_org-team', k1)
+    signIn('z@example.com', 'uuid-z', 'Z', 8 * H)
+  }
+
+  console.log('\n-- the pace goes with Claude Code\'s newer figures only when it is recent and of the same window (RS3-6) --')
+  {
+    const cfg = path.join(HOME, '.claude.json')
+    const t = Date.now()
+    const lim = (pct, resetAt) => [{ kind: 'session', percent: pct, resets_at: new Date(resetAt).toISOString() },
+      { kind: 'weekly_all', percent: 20, resets_at: new Date(t + 100 * H).toISOString() }]
+    const own = (at, resetAt) => fs.writeFileSync(usage.cachePathForKey(ROOT, usage.accountKey(null)), JSON.stringify({
+      fetchedAtMs: at, utilization: { limits: lim(20, resetAt) }, prev: { fetchedAtMs: at - 2 * 60e3, limits: lim(10, resetAt) } }))
+    const claude = (resetAt) => { const j = JSON.parse(fs.readFileSync(cfg, 'utf8')); j.cachedUsageUtilization = { fetchedAtMs: t - 10e3, utilization: { limits: lim(88, resetAt) } }; fs.writeFileSync(cfg, JSON.stringify(j)) }
+    const reset1 = t + 2 * H
+    own(t - 26 * H, t - 22 * H); claude(reset1)
+    let b = usage.readBest(ROOT, null, { now: t })
+    check('own readings from yesterday: no pace with today\'s figure', b.source === 'claude' && b.session.percent === 88 && b.pace.session === null, JSON.stringify(b.pace))
+    own(t - 60e3, reset1)
+    b = usage.readBest(ROOT, null, { now: t })
+    check('own readings a minute old, same window: their pace holds', b.source === 'claude' && b.pace.session === 5, JSON.stringify(b.pace))
+    own(t - 60e3, reset1 - 3 * H)
+    b = usage.readBest(ROOT, null, { now: t })
+    check('recent, but of the window before: no 5-hour pace (the weekly one still)', b.pace.session === null && b.pace.weekly === 0, JSON.stringify(b.pace))
+    const j = JSON.parse(fs.readFileSync(cfg, 'utf8')); delete j.cachedUsageUtilization; fs.writeFileSync(cfg, JSON.stringify(j))
+  }
+
   if (process.platform !== 'win32' && !(process.getuid && process.getuid() === 0)) {
     console.log('\n-- a renewed login that can\'t be saved is kept, not lost (M1) --')
     signIn('rescue@example.com', 'uuid-r', 'R1', 30 * 60e3)
@@ -338,6 +531,38 @@ async function main() {
     check('and the next round saves it', saved('rescue').refreshToken === 'RT-R2', saved('rescue').refreshToken)
     check('without using the dead token again', !calls.refresh.includes('RT-R1'), JSON.stringify(calls.refresh))
     check('and clears the recovery copy', fs.readdirSync(path.join(ROOT, 'recovery')).length === 0)
+  }
+
+  console.log('\n-- RF-5b: one account\'s usage under one key --')
+  {
+    signIn('d@example.com', 'uuid-d', 'D', 6 * H)
+    profiles.capture(ROOT, 'delta')
+    const m0 = meta('delta')
+    check('(set up: saved with no organization)', 'orgUuid' in m0 && m0.orgUuid === null && profiles.activeProfile(ROOT) === 'delta', JSON.stringify(m0))
+    const cfgPath = path.join(HOME, '.claude.json')
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+    cfg.oauthAccount.organizationUuid = 'org-d'
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg))
+    tracker._test.orgTried.clear()
+    const k = tracker._test.keyFor(ROOT, 'delta', meta('delta'))
+    check('its key takes the live organization, the same as the live reading\'s', k === 'uuid-d_org-d' && k === usage.accountKey(null) && meta('delta').orgUuid === 'org-d', k + ' ' + usage.accountKey(null))
+    check('and keeps it when not live', tracker._test.keyFor(ROOT, 'delta', meta('delta')) === 'uuid-d_org-d')
+    const oldLock = locks.tryAcquire(ROOT, 'usage-uuid-d', 60000)
+    const rc = await tracker.poll(ROOT, 'delta', { force: true })
+    oldLock()
+    check('RF-5c: an older build\'s reading lock (the uuid alone) keeps this build from reading the same account', rc && rc.skipped === 'busy', JSON.stringify(rc))
+    const m1 = { ...meta('alpha') }
+    if (m1.orgUuid === null) check('another account (not live) keeps its own key', tracker._test.keyFor(ROOT, 'alpha', m1) === 'uuid-a' && meta('alpha').orgUuid === null)
+    const em = profiles.readMeta(ROOT, 'gamma')
+    delete em.orgUuid
+    profiles.writeMeta(ROOT, 'gamma', em)
+    const blob = path.join(ROOT, 'profiles', 'gamma.enc')
+    const keep = fs.readFileSync(blob)
+    fs.writeFileSync(blob, Buffer.from('not a sealed record'))
+    const k2 = tracker._test.keyFor(ROOT, 'gamma', profiles.readMeta(ROOT, 'gamma'))
+    const r2 = await tracker.poll(ROOT, 'gamma', { force: true })
+    fs.writeFileSync(blob, keep)
+    check('an organization that can\'t be known now gives no key, and the reading waits', k2 === null && r2 && r2.skipped === 'no-account-id', JSON.stringify({ k2, r2 }))
   }
 }
 

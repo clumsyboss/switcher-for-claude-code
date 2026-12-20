@@ -134,6 +134,15 @@ console.log('project folder names (L2)')
   }
 }
 
+{
+  const stop = { type: 'assistant', uuid: 's1', timestamp: '2026-10-19T10:00:05Z', isApiErrorMessage: true, error: 'rate_limit',
+    message: { model: '<synthetic>', content: [{ type: 'text', text: 'You have hit your session limit' }] } }
+  const c = ctx.readChat(chat('first-stop', [{ type: 'user', timestamp: '2026-10-19T10:00:00Z', message: { role: 'user', content: 'write the report' } }, stop]))
+  check('a chat stopped at a limit before any reply is listed, with nothing used, so auto-continue sees it',
+    !!c && c.limitOnly === true && c.used === 0 && c.title === 'write the report', JSON.stringify(c))
+  check('one with neither a reply nor a stop is not', ctx.readChat(chat('nothing', [{ type: 'user', timestamp: '2026-10-19T10:00:00Z', message: { role: 'user', content: 'hi' } }])) === null)
+}
+
 fs.rmSync(TMP, { recursive: true, force: true })
 console.log('\n' + passed + ' passed, ' + failed + ' failed')
 assert.strictEqual(failed, 0, 'context tests failed')

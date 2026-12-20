@@ -113,6 +113,7 @@ function world(o) {
     log: (l) => lines.push(l),
   }
   if (opt.mine) deps.mine = opt.mine
+  if (typeof opt.macReady === 'boolean') deps.macReady = opt.macReady
   if (opt.limits) deps.limits = opt.limits
   const raw = ra.create(deps)
   ctl = Object.assign({}, raw)
@@ -596,6 +597,37 @@ async function main() {
     const w = world({ platform: 'linux', installed: true, engine: { state: V.states['ready-devices'] } })
     await w.ctl.ready()
     check('Awaydesk\'s platform wins over this host\'s', w.ctl.state().platform === 'windows' && w.ctl.state().engine === 'ready')
+  }
+
+  console.log('\n-- macOS: the same flow as on Windows once it is switched on (MAC_READY) --')
+  check('Remote access on a Mac stays off until Awaydesk\'s Mac build is in the stores', ra.MAC_READY === false)
+  {
+    const w = world({ platform: 'darwin', installed: true, engine: { platform: 'mac', state: V.states['ready-devices'] } })
+    await w.ctl.ready()
+    check('switched off: Awaydesk saying it runs on a Mac still reads as not yet (other)', w.ctl.state().platform === 'other')
+  }
+  {
+    const w = world({ platform: 'darwin', macReady: true })
+    await w.ctl.ready()
+    check('switched on: a Mac with no Awaydesk reads as mac, Awaydesk missing (Get started is offered)', w.ctl.state().platform === 'mac' && w.ctl.state().engine === 'missing')
+    await w.ctl.open('tab')
+    await w.ctl.page({ type: 'remoteStart' })
+    check('and Get started installs Awaydesk, as on Windows', w.installs().length >= 1, JSON.stringify(w.executed.map((e) => e.id)))
+  }
+  {
+    const w = world({ platform: 'darwin', macReady: true, installed: true, engine: { platform: 'mac', state: V.states['ready-devices'] } })
+    await w.ctl.ready()
+    await w.ctl.open('tab')
+    check('switched on: Awaydesk on a Mac is ready, with its state read (devices and all)', w.ctl.state().platform === 'mac' && w.ctl.state().engine === 'ready' &&
+      w.ops().includes('state'), JSON.stringify(w.ops()))
+    const n = w.ops().length
+    await w.ctl.page({ type: 'remoteConnect' })
+    check('and the page\'s actions reach it, as on Windows', w.ops().length > n, JSON.stringify(w.ops()))
+  }
+  {
+    const w = world({ platform: 'win32', macReady: true })
+    await w.ctl.ready()
+    check('Windows is unchanged with it on', w.ctl.state().platform === 'windows')
   }
 
   console.log('\n-- an SSH, WSL or Codespaces window: hello decides, not getExtension --')

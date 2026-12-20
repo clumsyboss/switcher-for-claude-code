@@ -43,6 +43,20 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
   fs.writeFileSync(pins.file(root), 'garbage\n' + ID + '\tWork\tA title\n\tno id\tWork\n')
   check('lines it can\'t read are skipped', pins.read(root).length === 1)
 
+  pins.set(root, ID, 'Work', 'New terminal chat', { terminal: true })
+  pins.set(root, ID2, 'Home', 'Plain')
+  check('a terminal chat\'s pin is marked as one, a plain pin is not',
+    pins.read(root).find((p) => p.id === ID).terminal === true && !('terminal' in pins.read(root).find((p) => p.id === ID2)))
+  const oldRead = fs.readFileSync(pins.file(root), 'utf8').split('\n').filter(Boolean).map((l) => { const [id, name, title] = l.split('\t'); return { id, name, title } })
+  check('older windows read it as an ordinary pin (they read three columns)',
+    JSON.stringify(oldRead.find((p) => p.id === ID)) === JSON.stringify({ id: ID, name: 'Work', title: 'New terminal chat' }))
+  pins.set(root, ID, 'Home', 'Renamed')
+  check('moving a terminal chat\'s pin keeps the mark, and moving it back keeps it too',
+    pins.read(root).find((p) => p.id === ID).terminal === true && pins.read(root).find((p) => p.id === ID).name === 'Home')
+  pins.forget(root, 'Work')
+  check('other pins keep their mark when another account is forgotten', pins.read(root).find((p) => p.id === ID).terminal === true)
+  pins.forget(root, 'Home')
+
   console.log('-- pin keys --')
   check('a pin key looks like Claude Code\'s', pinkeys.validKey(KEY_W) && !pinkeys.validKey('sk-ant-api03-' + 'x'.repeat(40)) && !pinkeys.validKey('hello'))
   check('none saved yet', !pinkeys.has(root, 'Work') && pinkeys.info(root, 'Work') === null)
@@ -100,6 +114,14 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
   check('otherwise the deepest pinned folder it starts in', pins.pinFor(lines, null, site) === 'Work' &&
     pins.pinFor(lines, null, path.join(deeper, 'src')) === 'Home' && pins.pinFor(lines, null, path.join(site, 'docs')) === 'Work')
   check('not a folder that only starts with the same letters', pins.pinFor(lines, null, site + 'shop') === null && pins.pinFor(lines, null, other) === null)
+  check('macOS: a folder is found whatever its case, Linux: only in its own case',
+    pins.pinFor(['folder\t/Users/dana/Work\tWork'], null, '/users/DANA/work/src', 'darwin') === 'Work' &&
+    pins.pinFor(['folder\t/home/dana/Work\tWork'], null, '/home/dana/work/src', 'linux') === null)
+  check('macOS on a volume made case-sensitive (RS2-10): a pin on one folder is not another folder of other case',
+    pins.pinFor(['folder\t/Users/dana/Work\tWork'], null, '/Users/dana/work/src', 'darwin', () => false) === null &&
+    pins.pinFor(['folder\t/Users/dana/Work\tWork'], null, '/Users/dana/Work/src', 'darwin', () => false) === 'Work')
+  check('a folder is found again under its other case where the volume ignores case (Windows, a default Mac), not where it does not',
+    pins.foldsCase(os.tmpdir()) === (process.platform === 'win32' || process.platform === 'darwin' ? fs.existsSync(os.tmpdir().toUpperCase()) : false))
 
   console.log('-- Claude Code\'s wrapper setting --')
   const ours = path.join(root, 'bin', 'claude-wrapper.exe')
@@ -173,6 +195,29 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
   const installed = pins.installWrapper(root, ext, 'linux')
   check('copied into the switcher\'s own folder, where its path never changes', installed === path.join(root, 'bin', 'claude-wrapper.sh') && fs.existsSync(installed))
   check('a platform it has no wrapper for: none', pins.installWrapper(root, ext, 'win32') === null)
+  {
+    const r2 = path.join(tmp, 'busy-root')
+    fs.mkdirSync(path.join(r2, 'bin'), { recursive: true })
+    const dest = path.join(r2, 'bin', 'claude-wrapper.sh')
+    fs.writeFileSync(dest, 'old wrapper')
+    const busy = (file, data) => {
+      if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === 'old wrapper') { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e }
+      fs.writeFileSync(file, data)
+    }
+    const logs = []
+    const got = pins.installWrapper(r2, ext, 'linux', { writeFileAtomic: busy, log: (m) => logs.push(m) })
+    const asideNames = fs.readdirSync(path.join(r2, 'bin')).filter((n) => n.startsWith('claude-wrapper.sh.old-'))
+    check('an update over a running wrapper: the new one is put in, not an error', got === dest && fs.readFileSync(dest, 'utf8').startsWith('#!/bin/sh'))
+    check('the old one was moved aside, so its chats carry on', asideNames.length === 1 && fs.readFileSync(path.join(r2, 'bin', asideNames[0]), 'utf8') === 'old wrapper')
+    pins.installWrapper(r2, ext, 'linux')
+    check('a wrapper moved aside is removed once nothing runs it', fs.readdirSync(path.join(r2, 'bin')).every((n) => !n.includes('.old-')))
+    fs.writeFileSync(dest, 'old wrapper')
+    const realRename = fs.renameSync
+    fs.renameSync = () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e }
+    let kept
+    try { kept = pins.installWrapper(r2, ext, 'linux', { writeFileAtomic: busy, log: (m) => logs.push(m) }) } catch { kept = 'threw' } finally { fs.renameSync = realRename }
+    check('nothing can be replaced: the old wrapper is kept and still used, with a log line', kept === dest && fs.readFileSync(dest, 'utf8') === 'old wrapper' && logs.some((m) => /kept the old one/.test(m)))
+  }
   check('the build packages the wrapper folder', /const PAYLOAD = \[[^\]]*'wrapper'/.test(fs.readFileSync(path.join(__dirname, '..', 'build.js'), 'utf8')))
 
   const inuse = path.join(root, 'pinning', '.inuse')
@@ -223,6 +268,13 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
     check(label + ': the deepest pinned folder wins', on(run([], P.deeperCwd), 'Home'))
     check(label + ': a chat\'s own pin wins over its folder\'s', on(run(['--resume', ID], P.siteCwd), 'Home'))
     check(label + ': no pin at all: starts exactly as Claude Code asked', asAsked(run(['--resume=' + ID2], other)))
+    if (P.junction) {
+      const link = path.join(tmp, 'work-link')
+      let made = false
+      try { if (!fs.existsSync(link)) fs.symlinkSync(path.join(tmp, 'work'), link, 'junction'); made = true } catch {  }
+      if (made) check(label + ": a chat started in a pinned folder opened through a junction gets the folder's account", on(run([], path.join(link, 'site')), 'Work'))
+      else console.log("  (links can't be made here: the junction case is skipped)")
+    }
 
     writePins({ Home: { at: Date.now() + 30 * 60e3, dir: dirOf('Home') } })
     check(label + ': a login ending within the hour: the active account instead', asAsked(run(['--resume=' + ID])))
@@ -267,7 +319,7 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
   const exe = path.join(__dirname, '..', 'wrapper', 'claude-wrapper.exe')
   if (process.platform === 'win32') {
     check('the Windows wrapper is built and in the package', fs.existsSync(exe))
-    wrapperChecks('Windows wrapper', exe, [], { root, sep: '\\', site, deeper, siteCwd: site, deeperCwd: deeper, removesNote: true })
+    wrapperChecks('Windows wrapper', exe, [], { root, sep: '\\', site, deeper, siteCwd: site, deeperCwd: deeper, removesNote: true, junction: true })
     const env = Object.assign({}, baseEnv, { [pins.ENV]: pins.wrapperFile(root) })
     const pidFile = path.join(tmp, 'child.pid')
     const sleeper = path.join(tmp, 'sleeper.js')
@@ -293,6 +345,74 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
     wrapperChecks('macOS/Linux wrapper', 'sh', [shWrapper], { root: posix(root), sep: '/', site: posix(site), deeper: posix(deeper), siteCwd: site, deeperCwd: deeper },
       { MSYS2_ARG_CONV_EXCL: '*', MSYS2_ENV_CONV_EXCL: '*' })
   } else console.log('  (no sh here: the macOS/Linux wrapper is checked on those systems)')
+
+  {
+    const r = path.join(tmp, 'race')
+    fs.mkdirSync(r)
+    const lib = JSON.stringify(path.join(__dirname, '..', 'lib', 'chatpins'))
+    const child = (tag) => cp.spawn(process.execPath, ['-e',
+      'const p=require(' + lib + ');(async()=>{for(let i=0;i<40;i++){await p.setAsync(' + JSON.stringify(r) + ',"' + tag + '-chat-"+String(i).padStart(4,"0"),"' + tag + '")}})().catch(()=>process.exit(1))'],
+    { stdio: 'ignore', env: Object.assign({}, process.env) })
+    const done = (c) => new Promise((res) => c.on('exit', res))
+    const kids = [child('Work'), child('Home'), child('Side')]
+    await Promise.all(kids.map(done))
+    const got = pins.read(r)
+    check('three windows pinning 40 chats each at once: all 120 pins kept', got.length === 120)
+    pins.forget(r, 'Home')
+    check('forget drops only that account\'s pins, under the same lock', pins.read(r).length === 80 && !pins.read(r).some((x) => x.name === 'Home'))
+    check('remove says whether it removed one', pins.remove(r, 'Work-chat-0001') === true && pins.remove(r, 'Work-chat-0001') === false)
+
+    const held = require('../lib/locks').tryAcquire(r, 'chat-pins', 10000)
+    let ticks = 0
+    const timer = setInterval(() => { ticks++ }, 20)
+    const t0 = Date.now()
+    let threw = null
+    try { await pins.forgetAsync(r, 'Work', { waitMs: 600 }) } catch (e) { threw = e.message }
+    clearInterval(timer)
+    check('a busy wait for the chat pins lets the thread run meanwhile, and says they are busy', ticks >= 10 && /busy/.test(threw || '') && Date.now() - t0 >= 550, ticks + ' ticks, ' + threw)
+    const t1 = Date.now()
+    let threwSync = null
+    try { pins.forget(r, 'Work') } catch (e) { threwSync = e.message }
+    check('the synchronous form waits under half a second', /busy/.test(threwSync || '') && Date.now() - t1 < 1000, (Date.now() - t1) + ' ms')
+    const later = pins.removeAsync(r, 'Work-chat-0002', { waitMs: 3000 })
+    setTimeout(held, 200)
+    check('once the other window lets go, the waiting change is made', await later === true && !pins.read(r).some((x) => x.id === 'Work-chat-0002'))
+    await pins.setAsync(r, 'Work-chat-0002', 'Home', 'back')
+    await pins.forgetAsync(r, 'Home')
+    check('setAsync and forgetAsync change the pins as set and forget do', !pins.read(r).some((x) => x.name === 'Home'))
+  }
+
+  {
+    const realDir = path.join(tmp, 'proj-real', 'app')
+    fs.mkdirSync(realDir, { recursive: true })
+    const link = path.join(tmp, 'proj-link')
+    let made = false
+    try { fs.symlinkSync(path.join(tmp, 'proj-real'), link, process.platform === 'win32' ? 'junction' : 'dir'); made = true } catch {  }
+    if (made) {
+      const key = require('../lib/store').pinKey(path.join(link, 'app'))
+      check('pinFor: a folder opened through a link finds the pin keyed by its real folder', pins.pinFor(['folder\t' + key + '\tA'], null, path.join(link, 'app', 'src')) === 'A' || pins.pinFor(['folder\t' + key + '\tA'], null, path.join(link, 'app')) === 'A')
+    }
+  }
+
+  console.log('-- a change reads the pins fresh, never from a kept copy (review PR2 finding 3) --')
+  {
+    const R = path.join(tmp, 'fresh-root')
+    fs.mkdirSync(R)
+    const ID = (n) => '00000000-0000-4000-8000-00000000000' + n
+    pins.set(R, ID(1), 'alpha')
+    const fsx = require('../lib/fsx')
+    const stale = fs.readFileSync(path.join(R, 'chat-pins.tsv'), 'utf8')
+    fs.writeFileSync(path.join(R, 'chat-pins.tsv'), stale + ID(2) + '\tbeta\t\n')
+    const realKept = fsx.readKept
+    fsx.readKept = (f, k, p, o) => (String(f).endsWith('chat-pins.tsv') ? stale : realKept(f, k, p, o))
+    try {
+      check('control: the kept copy lags (one pin)', pins.read(R).length === 1)
+      pins.set(R, ID(3), 'gamma')
+      await pins.setAsync(R, ID(4), 'delta')
+    } finally { fsx.readKept = realKept }
+    const ids = fs.readFileSync(path.join(R, 'chat-pins.tsv'), 'utf8').trim().split('\n').map((l) => l.split('\t')[0])
+    check('set and setAsync keep the other window\'s pin, written on top of the file as it is', ids.length === 4 && ids.includes(ID(2)))
+  }
 
   fs.rmSync(tmp, { recursive: true, force: true })
   console.log(pass + ' passed, ' + fail + ' failed')

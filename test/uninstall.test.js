@@ -267,6 +267,46 @@ console.log('-- VS Code profiles, and an extensions folder reached through a lin
   }
 }
 
+console.log('-- a data folder set in claudeswitcher.root (E2) --')
+{
+  const editors = require('../lib/editors')
+  const store = require('../lib/store')
+  const artifacts = require('../lib/artifacts')
+  const h = path.join(tmp, 'home-custom')
+  const user = path.join(h, 'AppData', 'Roaming', 'Code', 'User')
+  const ext = path.join(h, 'ext', 'publisher.switcher-1.7.1')
+  const root = path.join(h, 'D-drive', 'cs')
+  for (const d of [user, ext, root]) fs.mkdirSync(d, { recursive: true })
+  const env2 = { APPDATA: path.join(h, 'AppData', 'Roaming'), XDG_CONFIG_HOME: path.join(h, 'AppData', 'Roaming') }
+  const wrap = JSON.stringify(path.join(root, 'bin', process.platform === 'win32' ? 'claude-wrapper.exe' : 'claude-wrapper.sh'))
+  const settingsFile = path.join(user, 'settings.json')
+  fs.writeFileSync(settingsFile, '{\n  // where the switcher keeps its files\n  "claudeswitcher.root": ' + JSON.stringify(root) + ',\n  "' + KEY + '": ' + wrap + ',\n  "a": 1\n}\n')
+  editors.record(root, user, ext)
+  const claudeSettings = path.join(h, '.claude', 'settings.json')
+  fs.mkdirSync(path.dirname(claudeSettings), { recursive: true })
+  fs.writeFileSync(claudeSettings, '{}\n')
+  store.setActive(root, 'acctA')
+  store.setArtifacts(root, 'acctA', 'off')
+  artifacts.setOff(true, { home: h }, root)
+  const offBefore = JSON.parse(fs.readFileSync(claudeSettings, 'utf8'))
+  check('the setting is found in the editor\'s settings, comments and all', JSON.stringify(un.customRoots({ home: h, platform: process.platform, env: env2 })) === JSON.stringify([root]))
+  const rel = un.customRoots({ home: h, platform: process.platform, env: env2 })
+  check('(a set-up check: Artifacts were off before)', offBefore.enableArtifact === false || (offBefore.permissions && offBefore.permissions.deny), JSON.stringify(offBefore))
+  const res = un.run({ home: h, platform: process.platform, env: env2, ext })
+  const after = fs.readFileSync(settingsFile, 'utf8')
+  check('uninstall takes the wrapper setting out when it points into that folder', !after.includes(KEY) && after.includes('"a": 1'), after)
+  const c = JSON.parse(fs.readFileSync(claudeSettings, 'utf8'))
+  check('and puts Artifacts back as before, from that folder\'s registry', c.enableArtifact !== false && !(c.permissions && (c.permissions.deny || []).length), JSON.stringify(c) + ' ' + JSON.stringify(res))
+  check('and forgets its own entry there', editors.read(root).length === 0)
+  fs.writeFileSync(settingsFile, '{ "claudeswitcher.root": "cs-rel" }')
+  check('a relative claudeswitcher.root is from the home folder', JSON.stringify(un.customRoots({ home: h, platform: process.platform, env: env2 })) === JSON.stringify([path.join(h, 'cs-rel')]) &&
+    store.rootFrom('cs-rel', h) === path.join(h, 'cs-rel') && store.rootFrom('~/x', h) === path.join(h, 'x') && store.rootFrom('', h) === path.join(h, '.claude-switcher') &&
+    store.rootFrom(root, h) === root, String(rel))
+  fs.writeFileSync(settingsFile, '{ "claudeswitcher.root": "~" }')
+  check('a claudeswitcher.root of the home folder is the .claude-switcher folder in it, as the extension reads it',
+    JSON.stringify(un.customRoots({ home: h, platform: process.platform, env: env2 })) === JSON.stringify([path.join(h, '.claude-switcher')]) &&
+    store.rootFrom('~', h) === path.join(h, '.claude-switcher'), JSON.stringify(un.customRoots({ home: h, platform: process.platform, env: env2 })))
+}
 const repo = path.join(__dirname, '..')
 check('the build packages the uninstall script', /const PAYLOAD = \[[^\]]*'scripts\/uninstall\.js'/.test(fs.readFileSync(path.join(repo, 'build.js'), 'utf8')))
 check('VS Code runs it on uninstall', JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).scripts['vscode:uninstall'] === 'node ./scripts/uninstall.js')
