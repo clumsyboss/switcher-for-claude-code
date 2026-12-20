@@ -204,7 +204,11 @@ async function wrapperChecks() {
   fs.writeFileSync(pockets.passFile(root, 'Home'), JSON.stringify({ claudeAiOauth: pass('at-live') }))
   const posixRoot = process.platform === 'win32' ? String(cp.spawnSync('sh', ['-c', 'pwd -P'], { cwd: root, encoding: 'utf8' }).stdout || '').trim() || root : root
   const toPosix = (x) => posixRoot + x.slice(root.length).replace(/\\/g, '/')
-  const fromPosix = (x) => typeof x === 'string' && posixRoot !== root && x.startsWith(posixRoot) ? root + x.slice(posixRoot.length).replace(/\//g, path.sep) : x
+  const nativeRoot = posixRoot !== root ? String(cp.spawnSync('sh', ['-c', 'X="$(pwd -P)" "$1" -e "process.stdout.write(process.env.X)"', 'sh', process.execPath], { cwd: root, encoding: 'utf8' }).stdout || '').trim() : ''
+  const underNative = (x) => !!nativeRoot && x.replace(/\\/g, '/').toLowerCase().startsWith(nativeRoot.replace(/\\/g, '/').toLowerCase() + '/')
+  const fromPosix = (x) => typeof x !== 'string' || posixRoot === root ? x
+    : x.startsWith(posixRoot) ? root + x.slice(posixRoot.length).replace(/\//g, path.sep)
+      : underNative(x) ? root + x.slice(nativeRoot.length).replace(/\//g, path.sep) : x
   const writePins = (P) => fs.writeFileSync(chatpins.wrapperFile(root), ['pass', 'Home', String(Date.now() + 8 * HOUR), P(pockets.passFile(root, 'Home'))].join('\t') + '\nlive\tHome\n')
   const base = Object.assign({}, process.env)
   for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CONFIG_DIR']) delete base[k]

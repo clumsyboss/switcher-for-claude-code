@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1
+
+- **Move labels are on.** 1.7.0 described them, but the store's build still had them switched off. Give accounts, pinned chats and pinned folders labels (the tag button on a card, or the label line under a pin): a pinned chat with labels moves only to accounts that share one, and an account with labels takes only chats that share one.
+- **Pinned chats keep their pin when the Switcher's folder is written with a short name.** On Windows, a data folder set by its short name (such as `C:\Users\JOHNSM~1\...` in `claudeswitcher.root`) made every pin be ignored: pinned chats started on the active account instead. The pin program (now 1.11.2) keeps folder names as they are written.
+- **Move now keeps to a folder's labels for chats opened through a link.** On Windows, after a label change, **Move now** could send a running pinned chat to an account without its folder's labels when the folder was opened through a junction, a symbolic link, a `subst` drive or a short name.
+
 ## 1.7.0
 
 - **Pinned chats carry on at their limit.** A pinned chat that stops at a usage limit moves to another of your accounts with room and continues there by itself. It stays pinned to that account; its folder stays pinned as it was. Pinned chats have settings of their own in **Auto-continue After Limits**: when (at the limit, or early at a share of it), what (**Move to another account**, **Ask me what to do**, **Wait for its own account** or **Do nothing**) and which account (**The account with the most limit**, **The first account in my order**, with an order of their own and an on/off switch per account, or **The account with the least limit left**). A pinned move uses an account until 98% of its limits. Until you choose, pinned chats keep what your earlier setting did for them.

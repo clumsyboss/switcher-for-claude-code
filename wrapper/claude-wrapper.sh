@@ -62,7 +62,7 @@
 # <version>" and starts nothing.
 
 [ "$#" -gt 0 ] || { echo "claude-wrapper: no program to run" >&2; exit 2; }
-if [ "$1" = "--switcher-selftest" ]; then echo "claudeswitcher-wrapper ok 1.11.1"; exit 0; fi
+if [ "$1" = "--switcher-selftest" ]; then echo "claudeswitcher-wrapper ok 1.11.2"; exit 0; fi
 
 # macOS: the script osascript runs (JavaScript for Automation) to write a pass too long for one `security -i` line,
 # the same as lib/keychain.js's JXA (a check keeps the two alike). It holds no secret: the pass comes on its standard

@@ -96,9 +96,9 @@ cards.roomBack([{ name: 'a', noAccess: true, rawSession: { percent: 10 }, fetche
 check('nor in "has room again"', !('a' in waiting))
 
 console.log('-- feature flags --')
-check('labels are off in the release, on in experimental', !edition.hasFeature('main', 'labels') && edition.hasFeature('experimental', 'labels'))
-check('featuresFor gives every feature', edition.featuresFor('main').labels === false && edition.featuresFor('main').keepAlive === true)
-check('the start-up line lists the ones on', /features on \(main\): .*keepAlive/.test(edition.featuresLine('main')) && !/labels/.test(edition.featuresLine('main')))
+check('labels are on in the release (from 1.7.1) and in experimental', edition.hasFeature('main', 'labels') && edition.hasFeature('experimental', 'labels'))
+check('featuresFor gives every feature', edition.featuresFor('main').labels === true && edition.featuresFor('main').keepAlive === true)
+check('the start-up line lists the ones on', /features on \(main\): .*keepAlive.*labels/.test(edition.featuresLine('main')))
 
 console.log('-- plain words --')
 const r = { name: 'w', active: true, session: lim(42.4), weekly: lim(61), scoped: lim(30, { model: 'Fable' }), fetchedAtMs: T0 - 3 * 60e3 }

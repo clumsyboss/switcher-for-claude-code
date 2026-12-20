@@ -35,7 +35,7 @@ const rt = (c) => (c && c.claudeAiOauth && c.claudeAiOauth.refreshToken) || null
 let n = 0
 function setup(over) {
   const o = over || {}
-  const root = path.join(TMP, 'r' + (++n))
+  const root = o.root || path.join(TMP, 'r' + (++n))
   const given = (k, dflt) => ('' + k in o ? o[k] : dflt)
   for (const [name, c, end] of [['Home', given('home', login('home', 8 * H)), 20 * D], ['Work', given('work', login('work', 8 * H, 25 * D)), 25 * D]]) {
     fs.mkdirSync(path.join(root, 'pinning', name), { recursive: true })
@@ -307,12 +307,46 @@ const base = (t, extra) => Object.assign({ pidAlive: alive([t.pid]), wrapperExe:
       check('no seat can be made: started on the account\'s folder, as before, and the marker has no seat', fb.store === path.join(wr.root, 'pinning', 'Home') && fb.link === false &&
         fb.notes && fb.notes[0] && fb.notes[0].seat === undefined, JSON.stringify(fb))
       fs.rmSync(path.join(wr.root, 'pinning', '.seats'))
+
+      {
+        const longName = path.join(TMP, 'a switcher folder with a long name')
+        fs.mkdirSync(longName)
+        const sh = cp.spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'for %I in ("' + longName + '") do @echo %~sI'],
+          { encoding: 'utf8', windowsVerbatimArguments: true, windowsHide: true, timeout: 20000 })
+        const short = String(sh.stdout || '').trim()
+        if (sh.status !== 0 || !short || short.toLowerCase() === longName.toLowerCase() || !fs.existsSync(short)) {
+          console.log('  (no 8.3 short names on this drive: the short-named folder is not checked)')
+        } else {
+          const sr = setup({ root: path.join(short, 'r') })
+          fs.writeFileSync(path.join(sr.root, 'pins.tsv'), ['login\tHome\t' + (NOW + 20 * D) + '\t' + path.join(sr.root, 'pinning', 'Home'), 'chat\tabcdef12-3456\tHome'].join('\n') + '\n')
+          fs.rmSync(path.join(sr.root, 'pinning', '.inuse'), { recursive: true, force: true })
+          const seen = path.join(TMP, 'fake-claude-seat.js')
+          fs.writeFileSync(seen, "const fs=require('fs'),p=require('path');const seats=require(" + JSON.stringify(path.join(__dirname, '..', 'lib', 'seats.js')) + ");" +
+            "const root=process.env.FAKE_ROOT,s=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR,d=p.join(root,'pinning','.inuse');" +
+            "let note=null,cred=null;try{note=JSON.parse(fs.readFileSync(p.join(d,fs.readdirSync(d)[0]),'utf8'))}catch{}" +
+            "try{cred=JSON.parse(fs.readFileSync(p.join(s,'.credentials.json'),'utf8')).claudeAiOauth.refreshToken}catch{}" +
+            "process.stdout.write(JSON.stringify({store:s||null,cred,seat:note&&note.seat,on:note&&note.seat?seats.accountOf(root,note.seat):null," +
+            "listed:seats.list(root,{pidAlive:()=>true}).map((x)=>x.account)}))")
+          const senv = Object.assign({}, process.env, { CLAUDESWITCHER_PINS: path.join(sr.root, 'pins.tsv'), FAKE_ROOT: sr.root })
+          delete senv.CLAUDE_SECURESTORAGE_CONFIG_DIR
+          const sres = cp.spawnSync(EXE, [process.execPath, seen, '--resume=abcdef12-3456'], { env: senv, input: '', encoding: 'utf8', timeout: 20000 })
+          let sgot = {}
+          try { sgot = JSON.parse(sres.stdout) } catch { sgot = { raw: sres.stdout + sres.stderr } }
+          check('a Switcher folder named by its short name: a pinned chat still starts on its account, through its own seat',
+            sgot.cred === 'RT-home' && !!sgot.store && path.dirname(sgot.store) === path.join(sr.root, 'pinning', '.seats') && sgot.seat === sgot.store, JSON.stringify(sgot))
+          check('and the switcher reads that seat as on its account', sgot.on === 'Home' && JSON.stringify(sgot.listed) === '["Home"]', JSON.stringify(sgot))
+          const sm = setup({ root: path.join(short, 'm') })
+          const smoved = await seats.move(sm.root, [sm.id], 'Work', base(sm))
+          check('and a seat there moves to another account\'s login through the wrapper\'s turn', smoved.ok && seats.accountOf(sm.root, sm.seat) === 'Work' &&
+            rt(JSON.parse(fs.readFileSync(path.join(sm.seat, '.credentials.json'), 'utf8'))) === 'RT-work', JSON.stringify(smoved))
+        }
+      }
       const self = cp.spawnSync(EXE, ['--switcher-selftest'], { encoding: 'utf8' })
-      check('the selftest says the new version', self.stdout === 'claudeswitcher-wrapper ok 1.11.1\n')
+      check('the selftest says the new version', self.stdout === 'claudeswitcher-wrapper ok 1.11.2\n')
     }
   }
   const shSelf = cp.spawnSync('sh', [path.join(__dirname, '..', 'wrapper', 'claude-wrapper.sh'), '--switcher-selftest'], { encoding: 'utf8' })
-  if (shSelf.status === 0) check('the macOS/Linux wrapper\'s selftest says the new version', shSelf.stdout === 'claudeswitcher-wrapper ok 1.11.1\n')
+  if (shSelf.status === 0) check('the macOS/Linux wrapper\'s selftest says the new version', shSelf.stdout === 'claudeswitcher-wrapper ok 1.11.2\n')
 
   fs.rmSync(TMP, { recursive: true, force: true })
   console.log(pass + ' passed, ' + fail + ' failed')

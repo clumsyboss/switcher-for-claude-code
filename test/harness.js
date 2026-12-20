@@ -276,6 +276,11 @@ const iso = (ms) => new Date(Date.now() + ms).toISOString()
 const CLAUDE_DIR = path.join(FAKE_HOME, '.claude')
 const credstore = require('../lib/credstore.js')
 const readLive = () => credstore.read(null)
+function setLiveChangedAt(ms) {
+  if (credstore.usesKeychain()) return require('./fake-security').setChangedAt(credstore.service(null), credstore.account(), ms)
+  const t = new Date(ms)
+  fs.utimesSync(credstore.filePath(null), t, t)
+}
 const LIVE_CFG = path.join(FAKE_HOME, '.claude.json')
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'))
 
@@ -1198,8 +1203,8 @@ async function main() {
   {
     ext._test.setPockets({ supported: () => false })
     const contextLib = require('../lib/context.js')
-    const MFOLDER = path.join(TEST_ROOT + '-proj', 'move-me')
-    fs.mkdirSync(MFOLDER, { recursive: true })
+    fs.mkdirSync(path.join(TEST_ROOT + '-proj', 'move-me'), { recursive: true })
+    const MFOLDER = fs.realpathSync.native(path.join(TEST_ROOT + '-proj', 'move-me'))
     const MPROJ = path.join(CLAUDE_DIR, 'projects', contextLib.projectKey(MFOLDER))
     fs.mkdirSync(MPROJ, { recursive: true })
     const chatsM = []
@@ -1520,6 +1525,7 @@ async function main() {
       await ext._test.syncPins()
       showTabs(['Move me'])
       store.setAutoContinue(TEST_ROOT, { mode: 'switch', pick: 'room', order: [px], pinned: 'move' })
+      ext._test.forgetPageAnswers()
       const ready = ext._test.pageState().autoContinue.pinnedReady || []
       check('the page is told which accounts can take a pinned chat (a pinning login of their own)', ['eve', px, py].every((n) => ready.includes(n)),
         JSON.stringify(ready))
@@ -1672,6 +1678,32 @@ async function main() {
           store.setLabels(TEST_ROOT, 'folder', lfolder, [])
           await ext._test.syncPins()
           fs.rmSync(lfolder, { recursive: true, force: true })
+        }
+        {
+          const sid = '44444444-4444-4444-8444-444444444444'
+          const real = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cs-labels-real-'))
+          const link = real + '-link'
+          fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir')
+          store.setLabels(TEST_ROOT, 'folder', link, ['Fable'])
+          store.setLabels(TEST_ROOT, 'account', py, ['Fable'])
+          chatPinsLib.set(TEST_ROOT, sid, py, 'Linked folder labelled')
+          await ext._test.syncPins()
+          fs.mkdirSync(INUSE, { recursive: true })
+          fs.writeFileSync(path.join(INUSE, (notePid++) + '.json'), JSON.stringify({ v: 1, name: py, pid: process.pid, sessionId: sid, cwd: link, startedAt: Date.now() }))
+          q.info.push('Move now')
+          await ext._test.onPageMessage({ type: 'setLabels', kind: 'account', key: py, labels: ['Opus'] })
+          await new Promise((r) => setTimeout(r, 200))
+          const lands = pinOf(sid)
+          check('labels: the same with the chat started in its folder through a link: still never sent to an account with no label',
+            lands === py, 'pinned to ' + lands)
+          q.info.length = 0
+          clearNotes()
+          chatPinsLib.remove(TEST_ROOT, sid)
+          store.setLabels(TEST_ROOT, 'account', py, [])
+          store.setLabels(TEST_ROOT, 'folder', link, [])
+          await ext._test.syncPins()
+          fs.rmSync(link, { recursive: true, force: true })
+          fs.rmSync(real, { recursive: true, force: true })
         }
         if (eveCacheWas) fs.writeFileSync(eveCache, eveCacheWas); else fs.rmSync(eveCache, { force: true })
         autoLib.updateState(TEST_ROOT, (st) => { for (const k of Object.keys(st.stops)) if (/^pm-label-/.test(k)) delete st.stops[k] })
@@ -2478,6 +2510,7 @@ async function main() {
               check('(after install, set up: an account with no pinning login)', !!acct, names.join(','))
               if (acct) {
                 writePass(acct, 60)
+                ext._test.forgetPageAnswers()
                 check('after install: the pinned chats\' order lists an account with a pass and no pinning login as ready',
                   ((ext._test.pageState().autoContinue || {}).pinnedReady || []).includes(acct))
                 const AFOLDER = path.join(TEST_ROOT + '-proj', 'after-install')
@@ -2722,9 +2755,7 @@ async function main() {
               await ext._test.loginChangeTick()
               const active = profiles.activeProfile(TEST_ROOT)
               pf.refills.length = 0
-              const live = credstore.filePath(null)
-              const t = new Date(Date.now() + 7000)
-              fs.utimesSync(live, t, t)
+              setLiveChangedAt(Date.now() + 7000)
               await ext._test.loginChangeTick()
               check('pockets: a change of the live login refills the active account\'s pockets', !!active && pf.refills.includes(active), JSON.stringify(pf.refills))
               pf.refills.length = 0
@@ -3833,7 +3864,7 @@ async function main() {
         cfg.oauthAccount = Object.assign({}, eveId, { profileFetchedAt: Date.now() })
         fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2))
       }
-      const settled = () => { try { const f = credstore.filePath(null); const t = (Date.now() - 60e3) / 1000; if (fs.existsSync(f)) fs.utimesSync(f, t, t) } catch {  } }
+      const settled = () => setLiveChangedAt(Date.now() - 60e3)
       settled()
       const liveRtBefore = (credstore.read(null).claudeAiOauth || {}).refreshToken
       pinnedChatStarts()
@@ -4193,6 +4224,7 @@ async function main() {
     check('and answering it there answers it', (await noting) === 'Not now')
     ext._test.setNoticesInPage(false)
     ext._test.setAsker(queueAsker)
+    ext._test.forgetPageAnswers()
     const pr = ext._test.pageState().pinReady
     const want = profiles.list(TEST_ROOT).map((p) => p.name).filter((n) => ext._test.pinningWorks(n)).sort()
     check('the page is told which accounts can take a pinned chat now, whatever auto-continue is set to', Array.isArray(pr) && JSON.stringify([...pr].sort()) === JSON.stringify(want), JSON.stringify(pr))
@@ -4589,6 +4621,7 @@ async function main() {
   check('since 1.2.0 the release has "login for another PC", ▶ "start a 5-hour session" and chat context',
     relFeatures.spareLogin === true && relFeatures.startSession === true && relFeatures.context === true)
   check('and since 1.3.0, moving accounts between PCs', relFeatures.transfer === true)
+  check('and since 1.7.1, move labels (on the page, and kept to by moves)', relFeatures.labels === true && !!ext._test.pageState().labels)
   check('and ▶\'s command, for the usage hover\'s links', !!registered['claudeswitcher.startSession'])
   await ext._test.onPageMessage({ type: 'artifacts', name: 'work', on: true })
   disposeAll(run.c)
@@ -5970,7 +6003,7 @@ async function main() {
         cfg.oauthAccount = { emailAddress: 'work@example.com', accountUuid: 'uuid-w', organizationName: 'Acme' }
         fs.writeFileSync(LIVE_CFG, JSON.stringify(cfg))
       }
-      aged(credstore.filePath(null), 60e3)
+      setLiveChangedAt(Date.now() - 60e3)
       aged(LIVE_CFG, 30e3)
       before = messages.length
       await ext._test.loginChangeTick()
@@ -5984,7 +6017,7 @@ async function main() {
       await ext._test.loginChangeTick()
       check('an unsaved live login renewed after a pinned chat wrote work\'s account: not saved as work\'s (looked at again a moment later)',
         workRt() === workWas && !messages.slice(before).some((m) => /^INFO: Claude Code signed in/.test(m)), workRt() + ' / ' + diag() + ' / ' + messages.slice(before).join(' / '))
-      aged(credstore.filePath(null), 20e3)
+      setLiveChangedAt(Date.now() - 20e3)
       await ext._test.loginChangeTick()
       check('nor once that moment has passed, and the log says why', workRt() === workWas &&
         messages.slice(before).some((m) => pinnedChatLog.test(m)), workRt() + ' / ' + diag() + ' / ' + messages.slice(before).join(' / '))

@@ -1294,7 +1294,7 @@ function chatsOffLabels(labels) {
     let chat = (contextCache.chats || []).find((c) => c.id === id)
     if (!chat) {
       const cwd = (cwds || (cwds = runningCwds())).get(id)
-      chat = cwd ? { id, project: contextLib.projectKey(cwd) } : { id }
+      chat = cwd ? { id, project: contextLib.folderKeys(cwd)[0] } : { id }
     }
     if (!pinnedTo(chat)) continue
     if (autoLib.labelsFit(l.accounts[from], chatLabelsOf(chat, l))) continue
@@ -7486,6 +7486,7 @@ module.exports = {
   activate,
   deactivate,
   _test: {
+    forgetPageAnswers: () => pageAnswers.clear(),
     forgetTimings: (retryMs, waitMs) => { FORGET_RETRY_MS = retryMs; FORGET_PINS_WAIT_MS = waitMs },
     openTerminalAs: (n) => openTerminalAs(n),
     setAsker: (fn) => { asker = fn || askViaPage },

@@ -286,7 +286,11 @@ async function wrapperChecks() {
   let P = (x) => x
   const posixRoot = process.platform === 'win32' ? String(cp.spawnSync('sh', ['-c', 'pwd -P'], { cwd: root, encoding: 'utf8' }).stdout || '').trim() || root : root
   const toPosix = (x) => posixRoot + x.slice(root.length).replace(/\\/g, '/')
-  const fromPosix = (x) => typeof x === 'string' && posixRoot !== root && x.startsWith(posixRoot) ? root + x.slice(posixRoot.length).replace(/\//g, path.sep) : x
+  const nativeRoot = posixRoot !== root ? String(cp.spawnSync('sh', ['-c', 'X="$(pwd -P)" "$1" -e "process.stdout.write(process.env.X)"', 'sh', process.execPath], { cwd: root, encoding: 'utf8' }).stdout || '').trim() : ''
+  const underNative = (x) => !!nativeRoot && x.replace(/\\/g, '/').toLowerCase().startsWith(nativeRoot.replace(/\\/g, '/').toLowerCase() + '/')
+  const fromPosix = (x) => typeof x !== 'string' || posixRoot === root ? x
+    : x.startsWith(posixRoot) ? root + x.slice(posixRoot.length).replace(/\//g, path.sep)
+      : underNative(x) ? root + x.slice(nativeRoot.length).replace(/\//g, path.sep) : x
   function writePins(o) {
     const lines = []
     lines.push(['pass', 'Home', String(o.pass || Date.now() + 8 * HOUR), P(passFileOf('Home'))].join('\t'))

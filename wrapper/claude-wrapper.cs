@@ -82,7 +82,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 
 static class Wrapper {
-  const string Version = "1.11.1";
+  const string Version = "1.11.2";
   static readonly Regex Id = new Regex("^[A-Za-z0-9-]{8,64}$");
   // The same names the switcher allows (lib/store.js validName).
   static readonly Regex Account = new Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$");
@@ -126,6 +126,40 @@ static class Wrapper {
     return p.Replace('/', '\\').TrimEnd('\\').ToLowerInvariant();
   }
 
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetFullPathName(string name, uint len, StringBuilder buf, IntPtr filePart);
+
+  // A path made whole as Windows makes it (. and .., / for \), its names kept as written. This build's
+  // Path.GetFullPath and Path.GetDirectoryName also write out 8.3 short names (C:\Users\JOHNSM~1 becomes
+  // C:\Users\John Smith), so a Switcher folder named by its short name was read here under another name than the one
+  // the switcher writes in pins.tsv and reads in the in-use notes and the seats.
+  static string Whole(string p) {
+    var b = new StringBuilder(1024);
+    uint n = GetFullPathName(p, (uint)b.Capacity, b, IntPtr.Zero);
+    if (n >= b.Capacity) { b = new StringBuilder((int)n + 1); n = GetFullPathName(p, (uint)b.Capacity, b, IntPtr.Zero); }
+    if (n == 0 || n >= b.Capacity) throw new IOException("can't read the path " + p);
+    return b.ToString();
+  }
+
+  // The folder a path is in, its names as written (Path.GetDirectoryName without the short names written out), or
+  // null for a drive's or a share's root.
+  static string Parent(string p) {
+    string t = Whole(p).TrimEnd('\\');
+    int i = t.LastIndexOf('\\');
+    if (i <= 0) return null;
+    string d = t.Substring(0, i);
+    if (d.Length == 2 && d[1] == ':') return d + "\\";
+    if (d.StartsWith(@"\\") && d.IndexOf('\\', 2) < 0) return null;
+    return d;
+  }
+
+  // Whether two paths name one folder: as written, or with their short names written out on both sides.
+  static bool Same(string a, string b) {
+    if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+    if (Norm(a) == Norm(b)) return true;
+    try { return Norm(Path.GetFullPath(a)) == Norm(Path.GetFullPath(b)); } catch { return false; }
+  }
+
   static long NowMs() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
 
   class Pinning { public string Name, Dir, Root, PassFile; public bool Follow; }
@@ -143,7 +177,7 @@ static class Wrapper {
     string pins = Environment.GetEnvironmentVariable("CLAUDESWITCHER_PINS");
     if (string.IsNullOrEmpty(pins) || !File.Exists(pins)) return null;
     try {
-      string root = Path.GetDirectoryName(pins);
+      string root = Parent(pins);
       string[] lines = File.ReadAllLines(pins);
       string chatHit = null, folderHit = null, liveHit = null;
       int folderLen = -1;
@@ -389,7 +423,7 @@ static class Wrapper {
   // Point a junction (or an empty folder) at a folder: FSCTL_SET_REPARSE_POINT
   // replaces an existing junction's target in place. Throws when it couldn't.
   static void PointJunction(string seat, string target) {
-    string full = Path.GetFullPath(target).TrimEnd('\\') + "\\";
+    string full = Whole(target).TrimEnd('\\') + "\\";
     byte[] sub = Encoding.Unicode.GetBytes("\\??\\" + full);
     byte[] print = Encoding.Unicode.GetBytes(full);
     int pathLen = sub.Length + 2 + print.Length + 2;
@@ -472,11 +506,13 @@ static class Wrapper {
   static int PointSeat(string[] a) {
     try {
       if (a.Length != 3) throw new ArgumentException("needs a seat and a folder");
-      string seat = Path.GetFullPath(a[1]).TrimEnd('\\');
-      string target = Path.GetFullPath(a[2]).TrimEnd('\\');
-      string seats = Path.GetDirectoryName(seat);
-      string pinning = Path.GetDirectoryName(seats);
-      if (!Path.GetFileName(seats).Equals(".seats", StringComparison.OrdinalIgnoreCase) || !Digits.IsMatch(Path.GetFileName(seat)))
+      // Kept as the switcher wrote them (no short names written out), so the seat points at the folder by the name
+      // the switcher reads it back by.
+      string seat = Whole(a[1]).TrimEnd('\\');
+      string target = Whole(a[2]).TrimEnd('\\');
+      string seats = Parent(seat);
+      string pinning = seats == null ? null : Parent(seats);
+      if (seats == null || !Path.GetFileName(seats).Equals(".seats", StringComparison.OrdinalIgnoreCase) || !Digits.IsMatch(Path.GetFileName(seat)))
         throw new ArgumentException("not a seat");
       // Only a .seats folder inside the Switcher's own folder named pinning.
       if (pinning == null || !Path.GetFileName(pinning).Equals("pinning", StringComparison.OrdinalIgnoreCase))
@@ -484,10 +520,10 @@ static class Wrapper {
       if (!IsLink(seat)) throw new ArgumentException("the seat is not a junction");
       // And only a seat that already points at an account folder in that same pinning folder.
       string now = ReadJunction(seat);
-      if (now == null || !Norm(Path.GetDirectoryName(Path.GetFullPath(now))).Equals(Norm(pinning)) || !Account.IsMatch(Path.GetFileName(now)) ||
+      if (now == null || !Same(Parent(now), pinning) || !Account.IsMatch(Path.GetFileName(now)) ||
           !Directory.Exists(now) || IsLink(now))
         throw new ArgumentException("the seat does not point at an account folder beside it");
-      if (!Norm(Path.GetDirectoryName(target)).Equals(Norm(pinning)) || !Account.IsMatch(Path.GetFileName(target)))
+      if (!Same(Parent(target), pinning) || !Account.IsMatch(Path.GetFileName(target)))
         throw new ArgumentException("not an account folder beside the seats");
       if (!Directory.Exists(target) || IsLink(target)) throw new ArgumentException("no such account folder");
       PointJunction(seat, target);

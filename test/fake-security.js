@@ -127,4 +127,10 @@ function run(args, input, timeout, bin) {
 function install() { keychain._test.setRunner(run) }
 install()
 
-module.exports = { items, install, run, osaState }
+function setChangedAt(service, account, ms) {
+  const key = service + '\0' + account
+  if (!items.has(key)) throw new Error('fake security: no item for ' + service)
+  items.set(key + MDAT, String(Math.floor(ms / 1000) * 1000))
+}
+
+module.exports = { items, install, run, osaState, setChangedAt }

@@ -189,7 +189,7 @@ module.exports = function qolPage(js, css, check) {
   const nxt = (n, extra) => { const s = strips(acct('a', { next: n, nextKey: 'k1' }), extra); return s.querySelector('.u-next') ? textOf(s.querySelector('.u-next .u-text')) : null }
   check('S33: the account picked next says so: your chats, your pinned chats, or both', nxt({ main: true, pinned: false, labels: [] }) === 'Your chats switch here next' &&
     nxt({ main: false, pinned: true, labels: [] }) === 'Your pinned chats switch here next' && nxt({ main: true, pinned: true, labels: [] }) === 'Your chats and pinned chats switch here next')
-  check('a label\'s chats only with labels on (they are off in this release: then nothing)',
+  check('a label\'s chats only with labels on (with the flag off: nothing)',
     nxt({ main: false, pinned: false, labels: ['Fable'] }, { features: { labels: true } }) === 'Your Fable chats switch here next' && nxt({ main: false, pinned: false, labels: ['Fable'] }) === null)
   check('closed, it stays hidden until a different account has been next (a new key)', nxt({ main: true }, { prefs: { dismissedNotes: { 'a:next': 'k1' } } }) === null &&
     nxt({ main: true }, { prefs: { dismissedNotes: { 'a:next': 'k0' } } }) === 'Your chats switch here next')
