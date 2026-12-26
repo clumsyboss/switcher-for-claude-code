@@ -466,7 +466,7 @@ async function main() {
       fs.writeFileSync(P4.claudeJson, JSON.stringify(cfg, null, 2))
     }
     const lineWho = () => JSON.parse(fs.readFileSync(P4.claudeJson, 'utf8')).oauthAccount.accountUuid
-    const settled = () => { const f = credstore.filePath(null, O4); const t = (Date.now() - 60e3) / 1000; if (fs.existsSync(f)) fs.utimesSync(f, t, t) }
+    const settled = () => require('./login-place').setChangedAt(null, Date.now() - 60e3, O4)
     live('RT-Y', END_Y); line('y'); profiles.capture(R4, 'y', O4)
     live('RT-X', END_X); line('x'); profiles.capture(R4, 'x', O4)
     check('both saved; x is live', profiles.activeProfile(R4, O4) === 'x')

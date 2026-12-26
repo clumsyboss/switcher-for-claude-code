@@ -32,6 +32,17 @@ if (!process.env.FAKE_KEYCHAIN_FILE) {
   process.env.NODE_OPTIONS = ((process.env.NODE_OPTIONS || '') + ' --require ' + JSON.stringify(__filename)).trim()
 }
 const FILE = process.env.FAKE_KEYCHAIN_FILE
+if (process.platform === 'darwin' && !process.env.FAKE_SECURITY_BIN) {
+  const bin = path.join(path.dirname(FILE), 'bin')
+  fs.mkdirSync(bin, { recursive: true })
+  const q = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'"
+  for (const name of ['security', 'osascript']) {
+    fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexec ' + q(process.execPath) + ' -e ' + q('require(process.argv[1]).cli(process.argv[2], process.argv.slice(3))') +
+      ' ' + q(__filename) + ' ' + name + ' "$@"\n', { mode: 0o755 })
+  }
+  process.env.FAKE_SECURITY_BIN = bin
+  process.env.PATH = bin + path.delimiter + (process.env.PATH || '')
+}
 
 const items = {
   load() { try { return new Map(Object.entries(JSON.parse(fs.readFileSync(FILE, 'utf8')))) } catch { return new Map() } },
@@ -127,10 +138,19 @@ function run(args, input, timeout, bin) {
 function install() { keychain._test.setRunner(run) }
 install()
 
+function cli(name, args) {
+  let input = ''
+  if (name === 'osascript' || args[0] === '-i') { try { input = fs.readFileSync(0, 'utf8') } catch { input = '' } }
+  const r = run(args, input, 0, name === 'osascript' ? keychain.OSASCRIPT_BIN : undefined)
+  fs.writeSync(1, r.stdout || '')
+  fs.writeSync(2, r.stderr || '')
+  process.exit(r.status)
+}
+
 function setChangedAt(service, account, ms) {
   const key = service + '\0' + account
   if (!items.has(key)) throw new Error('fake security: no item for ' + service)
   items.set(key + MDAT, String(Math.floor(ms / 1000) * 1000))
 }
 
-module.exports = { items, install, run, osaState, setChangedAt }
+module.exports = { items, install, run, cli, osaState, setChangedAt }

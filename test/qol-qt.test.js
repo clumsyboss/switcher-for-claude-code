@@ -26,6 +26,7 @@ async function part(name, fn) {
   console.log('-- ' + name + ' --')
   try { await fn() } catch (e) { check(name + ': ran to the end', false, (e && e.stack ? e.stack.split('\n').slice(0, 2).join(' ') : String(e))) }
 }
+const place = require('./login-place')
 const HOUR = 3600e3
 let n = 0
 function freshRoot() { const r = path.join(HOME, 'root' + (++n)); fs.mkdirSync(path.join(r, 'pinning'), { recursive: true }); return r }
@@ -48,7 +49,7 @@ function note(root, pid, name, pocket, sessionId, extra) {
 function makePocket(root, id, account, accessToken, follow) {
   const p = pockets.pocketPath(root, id)
   fs.mkdirSync(p, { recursive: true })
-  fs.writeFileSync(path.join(p, '.credentials.json'), JSON.stringify({ claudeAiOauth: pockets.passOf(login(accessToken, 'never-here')) }))
+  place.write(p, { claudeAiOauth: pockets.passOf(login(accessToken, 'never-here')) })
   fs.writeFileSync(pockets.recordFile(root, id), JSON.stringify({ v: 1, account, at: Date.now(), ...(follow ? { follow: true } : {}) }))
   return p
 }
@@ -57,7 +58,7 @@ function sessionNote(pid, sessionId, name) {
   fs.mkdirSync(SESSIONS, { recursive: true })
   fs.writeFileSync(path.join(SESSIONS, pid + '.json'), JSON.stringify({ pid, sessionId, name: name || 'a chat', cwd: HOME, entrypoint: 'cli', startedAt: Date.now() - 50000 }))
 }
-const heldIn = (p) => { const j = readJson(path.join(p, '.credentials.json')); return j && j.claudeAiOauth && j.claudeAiOauth.accessToken }
+const heldIn = (p) => { const j = place.read(p); return j && j.claudeAiOauth && j.claudeAiOauth.accessToken }
 const recOf = (root, id) => readJson(pockets.recordFile(root, id))
 
 let ALIVE = new Set()

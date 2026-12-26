@@ -38,6 +38,7 @@ const reset = () => { calls.refresh.length = 0; calls.fetch.length = 0 }
 const tokenOk = (n, extra) => ({ status: 200, body: JSON.stringify({ access_token: 'AT-' + n, refresh_token: 'RT-' + n, expires_in: 28800, scope: oauth.SCOPES.join(' '), ...(extra || {}) }) })
 
 const H = 3600e3
+const secondLater = () => { profiles.liveCredentials(undefined, true) }
 function signIn(email, uuid, tag, expiresInMs) {
   fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true })
   credstore.write(null, {
@@ -47,6 +48,7 @@ function signIn(email, uuid, tag, expiresInMs) {
   const cfgPath = path.join(HOME, '.claude.json')
   const prev = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, 'utf8')) : {}
   fs.writeFileSync(cfgPath, JSON.stringify({ ...prev, oauthAccount: { emailAddress: email, accountUuid: uuid, organizationName: 'Acme' } }))
+  secondLater()
 }
 const saved = (name) => profiles.readPayload(ROOT, name).credentials.claudeAiOauth
 const autoT = require('../lib/autocontinue')
@@ -207,6 +209,7 @@ async function main() {
   profiles.capture(ROOT, 'alpha')
   check('signing in again clears the mark', !meta('alpha').needsLogin)
   credstore.write(null, liveBackup)
+  secondLater()
   fs.writeFileSync(cfgPath, cfgBackup)
 
   console.log('\n-- RULE 5: polling usage --')
@@ -396,6 +399,7 @@ async function main() {
   {
     const kept = fs.readFileSync(cfgPath, 'utf8')
     const mixed = JSON.parse(kept)
+    await new Promise((r) => setTimeout(r, 5))
     mixed.cachedUsageUtilization = { fetchedAtMs: Date.now(), accountUuid: 'uuid-b', utilization: { limits: [{ kind: 'session', percent: 77 }] } }
     fs.writeFileSync(cfgPath, JSON.stringify(mixed))
     check('usually the newer of the two readings counts (Claude Code\'s here)', usage.readBest(ROOT, null).session.percent === 77)

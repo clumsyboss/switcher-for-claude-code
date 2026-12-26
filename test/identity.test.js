@@ -31,7 +31,7 @@ tracker._test.transport.fetchUsage = async () => null
 
 const now = Date.now()
 const DAY = 86400000
-const credFile = path.join(HOME, '.claude', '.credentials.json')
+const place = require('./login-place')
 const cj = path.join(HOME, '.claude.json')
 const id = (u, e, org) => ({ oauthAccount: { accountUuid: u, emailAddress: e, ...(org ? { organizationUuid: 'org-' + org, organizationName: org } : {}) }, userID: 'x' })
 const cred = (t, endDays, expiresInMs) => ({ claudeAiOauth: { accessToken: 'FAKE-a-' + t, refreshToken: 'FAKE-r-' + t,
@@ -40,7 +40,9 @@ const setLive = (c, who) => {
   fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true })
   credstore.write(null, c)
   if (who) fs.writeFileSync(cj, JSON.stringify(who))
+  profiles.liveCredentials(undefined, true)
 }
+const backdateLogin = (ms) => place.setChangedAt(null, Date.now() - ms)
 const backdate = (file, ms) => { const t = new Date(Date.now() - ms); fs.utimesSync(file, t, t) }
 const savedRt = (n) => profiles.readPayload(ROOT, n).credentials.claudeAiOauth.refreshToken
 const wipe = () => { fs.rmSync(ROOT, { recursive: true, force: true }); store.ensureRoot(ROOT) }
@@ -77,7 +79,7 @@ async function main() {
   setLive(cred('B', 20), id('uuid-B', 'b@example.test')); profiles.capture(ROOT, 'B')
   setLive(cred('C', 30), id('uuid-C', 'c@example.test'))
   fs.writeFileSync(cj, JSON.stringify(id('uuid-B', 'b@example.test')))
-  backdate(credFile, 60000)
+  backdateLogin(60000)
   check('the line names B (activeProfile)', profiles.activeProfile(ROOT) === 'B')
   check('but the live login is not surely B\'s (activeProfileSure)', profiles.activeProfileSure(ROOT) === null)
   let err = await rejects(switchLib.switchAccount(ROOT, 'A', { by: 'command' }))
@@ -100,7 +102,7 @@ async function main() {
   setLive(noEnd('A'), id('uuid-A', 'a@example.test'))
   backdate(cj, 120000)
   setLive(noEnd('A3'))
-  backdate(credFile, 60000)
+  backdateLogin(60000)
   check('no end dates: a renewal made in place a while ago names A surely', profiles.activeProfileSure(ROOT) === 'A')
   fs.mkdirSync(logins.inUseDir(ROOT), { recursive: true })
   fs.writeFileSync(path.join(logins.inUseDir(ROOT), process.pid + '.json'), JSON.stringify({ pid: process.pid, name: 'A', startedAt: Date.now() }))
@@ -253,17 +255,21 @@ async function main() {
 
   console.log('\n-- A6: a lost key is not replaced while archived or backed-up logins need it --')
   const extra = path.join(HOME, 'guard-root')
+  const bare = path.join(HOME, 'guard-home')
+  fs.mkdirSync(bare, { recursive: true })
+  const counts = () => require('child_process').spawnSync(process.execPath, ['-e', 'process.stdout.write(String(require(process.argv[1]).sealedFilesExist([process.argv[2]])))',
+    path.join(__dirname, '..', 'lib', 'secrets.js'), extra], { env: { ...process.env, HOME: bare, USERPROFILE: bare }, encoding: 'utf8', timeout: 20000 }).stdout
   for (const sub of ['archive', 'backups', 'pinning']) {
     fs.rmSync(extra, { recursive: true, force: true })
     fs.mkdirSync(path.join(extra, sub), { recursive: true })
     const file = sub === 'archive' ? 'logins-1.password.key' : sub === 'pinning' ? 'A.exchange.enc' : 'A-2026.enc'
     fs.writeFileSync(path.join(extra, sub, file), Buffer.concat([secrets.MAGIC, Buffer.from([1, 2, 3])]))
-    check('a sealed file in ' + sub + '/ counts', secrets.sealedFilesExist([extra]) === true)
+    check('a sealed file in ' + sub + '/ counts', counts() === 'true')
   }
   fs.rmSync(extra, { recursive: true, force: true })
   fs.mkdirSync(path.join(extra, 'archive'), { recursive: true })
   fs.writeFileSync(path.join(extra, 'archive', 'logins-1.password.dpapi'), Buffer.from('not ours'))
-  check('a DPAPI password does not', secrets.sealedFilesExist([extra]) === false)
+  check('a DPAPI password does not', counts() === 'false')
 
   console.log('\n-- A7: an imported account keeps its login\'s end date and plan --')
   wipe()

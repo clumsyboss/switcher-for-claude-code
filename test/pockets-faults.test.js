@@ -6,6 +6,7 @@ const path = require('path')
 const HOME = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rev-faults-'))
 process.env.USERPROFILE = HOME
 process.env.HOME = HOME
+fs.mkdirSync(path.join(HOME, '.claude'))
 for (const k of ['CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDESWITCHER_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CONFIG_DIR', 'CLAUDESWITCHER_PINS']) delete process.env[k]
 
 const pockets = require('../lib/pockets')
@@ -21,6 +22,7 @@ let failed = 0
 function check(what, ok, extra) {
   if (ok) { passed++; console.log('  ok   ' + what) } else { failed++; console.log('  FAIL ' + what + (extra ? '  <- ' + extra : '')) }
 }
+const place = require('./login-place')
 const HOUR = 3600e3
 let n = 0
 function freshRoot() { const r = path.join(HOME, 'root' + (++n)); fs.mkdirSync(path.join(r, 'pinning'), { recursive: true }); return r }
@@ -39,6 +41,7 @@ function saveMain(root, name, creds, email) {
 function line(name) {
   fs.writeFileSync(path.join(HOME, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: name.toLowerCase() + '@example.com', accountUuid: 'u-' + name } }))
 }
+function liveIs(creds) { credstore.write(null, creds); profiles.liveCredentials(undefined, true) }
 function note(root, pid, name, pocket) {
   const dir = path.join(root, 'pinning', '.inuse')
   fs.mkdirSync(dir, { recursive: true })
@@ -58,7 +61,7 @@ async function main() {
       const endB = Date.now() + 200 * 24 * HOUR
       saveMain(root, 'A', login('at-A', 'rt-A', 10 * 60e3, endA), 'a@example.com')
       saveMain(root, 'B', login('at-B', 'rt-B', 8 * HOUR, endB), 'b@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3, endA))
+      liveIs(login('at-A', 'rt-A', 10 * 60e3, endA))
       line('A')
       pockets.writePass(root, 'A', { ...o, pass: { accessToken: 'at-A', expiresAt: Date.now() + 10 * 60e3 } })
       let switching = null
@@ -82,7 +85,7 @@ async function main() {
       const root = freshRoot()
       saveMain(root, 'A', login('at-A', 'rt-A', 10 * 60e3), 'a@example.com')
       saveMain(root, 'B', login('at-B', 'rt-B', 8 * HOUR), 'b@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3))
+      liveIs(login('at-A', 'rt-A', 10 * 60e3))
       line('A')
       pockets.writePass(root, 'A', { ...o, pass: { accessToken: 'at-A', expiresAt: Date.now() + 10 * 60e3 } })
       let switching = null
@@ -109,7 +112,7 @@ async function main() {
       const endB = Date.now() + 200 * 24 * HOUR
       saveMain(root, 'A', login('at-A', 'rt-A', 10 * 60e3, endA), 'a@example.com')
       saveMain(root, 'B', login('at-B', 'rt-B', 8 * HOUR, endB), 'b@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3, endA))
+      liveIs(login('at-A', 'rt-A', 10 * 60e3, endA))
       line('A')
       pockets.writePass(root, 'A', { ...o, pass: { accessToken: 'at-A', expiresAt: Date.now() + 10 * 60e3 } })
       transport.refresh = async () => {
@@ -133,7 +136,7 @@ async function main() {
       credstore.write(dir, login('at-P1', 'rt-P1', 30 * 60e3, end))
       fs.writeFileSync(logins.metaFile(root, 'P'), JSON.stringify({ v: 1, email: 'p@example.com', accountUuid: 'u-P', addedAt: new Date().toISOString(), loginExpiresAt: end }))
       saveMain(root, 'Live', login('at-L', 'rt-L', 8 * HOUR), 'live@example.com')
-      credstore.write(null, login('at-L', 'rt-L', 8 * HOUR)); line('Live')
+      liveIs(login('at-L', 'rt-L', 8 * HOUR)); line('Live')
       pockets.writePass(root, 'P', { ...o, pass: { accessToken: 'at-P1', expiresAt: Date.now() + 30 * 60e3 } })
       console.log('     loginFor P:', JSON.stringify((pockets._test.loginFor(root, 'P', o) || {}).source), ' pinningOnly:', profiles.pinningOnly(root, 'P'))
       let toMaining = null
@@ -163,7 +166,7 @@ async function main() {
       credstore.write(dir, login('at-Q1', 'rt-Q1', 8 * HOUR, end))
       fs.writeFileSync(logins.metaFile(root, 'Q'), JSON.stringify({ v: 1, email: 'q@example.com', accountUuid: 'u-Q', addedAt: new Date().toISOString(), loginExpiresAt: end }))
       saveMain(root, 'Live', login('at-L', 'rt-L', 8 * HOUR), 'live@example.com')
-      credstore.write(null, login('at-L', 'rt-L', 8 * HOUR)); line('Live')
+      liveIs(login('at-L', 'rt-L', 8 * HOUR)); line('Live')
       const lock = path.join(dir, '.oauth_refresh.lock')
       fs.mkdirSync(lock)
       const tm = await onelogin.toMain(root, 'Q', { ...o })
@@ -186,7 +189,7 @@ async function main() {
     {
       const root = freshRoot()
       saveMain(root, 'A', login('at-A', 'rt-A', 8 * HOUR), 'a@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 8 * HOUR)); line('A')
+      liveIs(login('at-A', 'rt-A', 8 * HOUR)); line('A')
       pockets.writePass(root, 'A', o)
       const pa = await pockets.create(root, process.pid, 'A', o)
       note(root, process.pid, 'A', pa)
@@ -195,7 +198,7 @@ async function main() {
       await pockets.refill(root, 'A', o)
       line('C')
       await pockets.refill(root, 'A', o)
-      const inPocket = JSON.parse(fs.readFileSync(path.join(pa, '.credentials.json'), 'utf8')).claudeAiOauth.accessToken
+      const inPocket = place.read(pa).claudeAiOauth.accessToken
       check('A\'s pocket never gets another account\'s pass', inPocket === 'at-A', 'pocket holds ' + inPocket)
       check('A\'s pass cache never holds another account\'s pass', pockets.cachedPass(root, 'A').accessToken === 'at-A', 'cache holds ' + pockets.cachedPass(root, 'A').accessToken)
     }
@@ -203,7 +206,7 @@ async function main() {
     {
       const root = freshRoot()
       saveMain(root, 'A', login('at-A', 'rt-A', 10 * 60e3), 'a@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3)); line('A')
+      liveIs(login('at-A', 'rt-A', 10 * 60e3)); line('A')
       pockets.writePass(root, 'A', { ...o, pass: { accessToken: 'at-A', expiresAt: Date.now() + 10 * 60e3 } })
       const realWrite = credstore.write
       transport.refresh = async () => {
@@ -224,7 +227,7 @@ async function main() {
       const root = freshRoot()
       const chatpins = require('../lib/chatpins')
       saveMain(root, 'W', login('at-W', 'rt-W', 50 * 60e3), 'w@example.com')
-      credstore.write(null, login('at-L', 'rt-L')); line('L')
+      liveIs(login('at-L', 'rt-L')); line('L')
       pockets.writePass(root, 'W', o)
       chatpins.set(root, '11111111-1111-1111-1111-111111111111', 'W')
       chatpins.writeWrapperFile(root, [], () => null)
@@ -241,15 +244,14 @@ async function main() {
       const root = freshRoot()
       saveMain(root, 'X', login('at-X', 'rt-X', 8 * HOUR), 'x@example.com')
       saveMain(root, 'Y', login('at-Y', 'rt-Y', 8 * HOUR), 'y@example.com')
-      credstore.write(null, login('at-L', 'rt-L')); line('L')
+      liveIs(login('at-L', 'rt-L')); line('L')
       const px = await pockets.create(root, process.pid, 'X', { ...o, pid: process.pid })
       const py = await pockets.create(root, process.ppid, 'X', { ...o, pid: process.ppid })
       note(root, process.pid, 'X', px)
       note(root, process.ppid, 'X', py)
-      const cx = path.join(px, '.credentials.json')
-      const j = JSON.parse(fs.readFileSync(cx, 'utf8')); j.claudeAiOauth.onlyX = 'x'; fs.writeFileSync(cx, JSON.stringify(j))
+      const j = place.read(px); j.claudeAiOauth.onlyX = 'x'; place.write(px, j)
       await pockets._test.fillPocket(px, pockets.passFor(root, 'Y', o), o)
-      check('a pocket\'s login section is the new pass, nothing of the account before', !('onlyX' in JSON.parse(fs.readFileSync(cx, 'utf8')).claudeAiOauth))
+      check('a pocket\'s login section is the new pass, nothing of the account before', place.read(px).claudeAiOauth.accessToken === 'at-Y' && !('onlyX' in place.read(px).claudeAiOauth))
       await pockets._test.fillPocket(px, pockets.passFor(root, 'X', o), o)
       const ids = [path.basename(px), path.basename(py)].sort((a, b) => (a === path.basename(px) ? -1 : 1))
       fs.mkdirSync(path.join(py, '.storage-write.lock'))
@@ -263,7 +265,7 @@ async function main() {
       const terminals = require('../lib/terminals')
       const root = freshRoot()
       saveMain(root, 'T', login('at-T', 'rt-T', 8 * HOUR), 't@example.com')
-      credstore.write(null, login('at-L', 'rt-L')); line('L')
+      liveIs(login('at-L', 'rt-L')); line('L')
       const running = new Set([process.pid])
       const oo = { pidAlive: (pid) => running.has(pid) }
       const id = terminals.newPocketId(root)

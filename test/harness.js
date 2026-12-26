@@ -6664,9 +6664,14 @@ async function main() {
             check('it is said once, and the setting stays away', messages.slice(before).filter(goneSaid).length === 1 && !setTo(), messages.slice(before).join(' || '))
             settings.claudeCode.claudeProcessWrapper = 'C:\\tools\\their-wrapper.exe'
             await ext._test.syncPins()
+            await ext._test.wrapperLook()
             check('someone else\'s wrapper setting is still never touched', setTo() === 'C:\\tools\\their-wrapper.exe')
-            settings.claudeCode.claudeProcessWrapper = undefined
-          } finally { fs.renameSync(aside, wp) }
+            before = messages.length
+            settings.claudeCode.claudeProcessWrapper = wp
+            await ext._test.wrapperLook()
+            check('put back by another window while the wrapper is gone: taken away at the next look', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
+            check('without saying it again', !messages.slice(before).some(goneSaid), messages.slice(before).join(' || '))
+          } finally { settings.claudeCode.claudeProcessWrapper = undefined; fs.renameSync(aside, wp) }
           await ext._test.wrapperLook()
           check('the wrapper back: the setting is on again, by itself', isOn() && !ext._test.wrapperGoneNow(), String(setTo()))
           check('and the page no longer says pins are paused', ext._test.pageState().pinsPaused === null)
@@ -6689,6 +6694,9 @@ async function main() {
             check('a wrapper the system refuses to start: the setting is taken away too', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
             await ext._test.wrapperLook()
             check('and stays away while it is refused', !setTo())
+            settings.claudeCode.claudeProcessWrapper = wp
+            await ext._test.wrapperLook()
+            check('put back by another window while it is refused: taken away too', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
           } finally { fs.rmSync(wp, { force: true }); fs.renameSync(aside, wp) }
           ext._test.wrapperCheckReset()
           await ext._test.wrapperLook()

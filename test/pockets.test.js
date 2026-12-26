@@ -14,6 +14,7 @@ const profiles = require('../lib/profiles')
 const credstore = require('../lib/credstore')
 const logins = require('../lib/logins')
 const chatpins = require('../lib/chatpins')
+const place = require('./login-place')
 const tracker = require('../lib/tracker')
 
 let passed = 0
@@ -96,23 +97,22 @@ async function main() {
     saveMain(root, 'Home', login('at-H', 'rt-H'), 'h@example.com')
     const pid = process.pid
     const pocket = await pockets.create(root, pid, 'Work', o)
-    const cred = path.join(pocket || 'x', '.credentials.json')
     check('create: a pocket under pinning/.pockets with the account\'s pass and a record', pocket === pockets.pocketPath(root, pid) &&
-      readJson(cred).claudeAiOauth.accessToken === 'at-W' && readJson(pockets.recordFile(root, pid)).account === 'Work')
-    check('no refresh token in the pocket', !hasRt(cred))
+      place.read(pocket).claudeAiOauth.accessToken === 'at-W' && readJson(pockets.recordFile(root, pid)).account === 'Work')
+    check('no refresh token in the pocket', !place.hasRt(pocket))
     check('no pass lasting 15 minutes: no pocket', await pockets.create(root, process.ppid, 'Nobody', o) === null)
     note(root, pid, 'Work', pocket, 'chat-1')
-    const j = readJson(cred); j.mcpOAuth = { srv: { accessToken: 'mcp' } }; fs.writeFileSync(cred, JSON.stringify(j))
+    const j = place.read(pocket); j.mcpOAuth = { srv: { accessToken: 'mcp' } }; place.write(pocket, j)
     const ls = pockets.list(root, o)
     check('list: the chat\'s pocket and its account', ls.length === 1 && ls[0].id === String(pid) && ls[0].account === 'Work' && ls[0].sessionId === 'chat-1' && ls[0].terminal === false)
     check('forChat finds it', pockets.forChat(root, 'chat-1', o).length === 1 && pockets.forChat(root, 'other', o).length === 0)
     check('listInUse counts it on the pocket\'s account, with its pocket', (() => { const u = logins.listInUse(root, 'Work', o); return u.length === 1 && u[0].pocket === pocket })())
     const r = await pockets.move(root, [String(pid)], 'Home', o)
-    const after = readJson(cred)
+    const after = place.read(pocket)
     check('move: the other account\'s pass is in the pocket and its record', r.ok && r.moved[0] === String(pid) && r.from[0] === 'Work' &&
       after.claudeAiOauth.accessToken === 'at-H' && readJson(pockets.recordFile(root, pid)).account === 'Home', JSON.stringify(r))
     check('move: every other section Claude Code wrote is kept', after.mcpOAuth && after.mcpOAuth.srv.accessToken === 'mcp')
-    check('move: still no refresh token', !hasRt(cred))
+    check('move: still no refresh token', !place.hasRt(pocket))
     check('listInUse follows the move', logins.listInUse(root, 'Home', o).length === 1 && logins.listInUse(root, 'Work', o).length === 0)
     check('a move to the account it is on: same', (await pockets.move(root, [String(pid)], 'Home', o)).reason === 'same')
     check('a move of a pocket that does not exist: no-pocket', (await pockets.move(root, ['12345'], 'Work', o)).reason === 'no-pocket')
@@ -121,7 +121,7 @@ async function main() {
     check('a pass ending within 15 minutes: not-ready', (await pockets.move(root, [String(pid)], 'Soon', o)).reason === 'not-ready')
     fs.mkdirSync(path.join(pocket, '.storage-write.lock'))
     const locked = await pockets.move(root, [String(pid)], 'Work', { ...o, waitMs: 200 })
-    check('the pocket\'s write lock is held by Claude Code: locked, nothing written', locked.reason === 'locked' && readJson(cred).claudeAiOauth.accessToken === 'at-H' &&
+    check('the pocket\'s write lock is held by Claude Code: locked, nothing written', locked.reason === 'locked' && place.read(pocket).claudeAiOauth.accessToken === 'at-H' &&
       readJson(pockets.recordFile(root, pid)).account === 'Home', JSON.stringify(locked))
     fs.rmdirSync(path.join(pocket, '.storage-write.lock'))
 
@@ -130,12 +130,12 @@ async function main() {
     fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep')
     const dir = pockets.pocketsDir(root)
     fs.symlinkSync(outside, path.join(dir, '99999901'), process.platform === 'win32' ? 'junction' : 'dir')
-    fs.mkdirSync(path.join(dir, '99999902')); fs.writeFileSync(path.join(dir, '99999902', '.credentials.json'), '{}')
+    place.write(path.join(dir, '99999902'), { claudeAiOauth: pockets.passOf(login('at-ended', 'rt-ended')) })
     fs.writeFileSync(path.join(dir, '99999902.json'), JSON.stringify({ v: 1, account: 'Work', at: 1 }))
     fs.mkdirSync(path.join(dir, 'notapocket')); fs.writeFileSync(path.join(dir, 'notapocket', 'x'), 'x')
     fs.mkdirSync(path.join(dir, '99999903')); fs.writeFileSync(path.join(dir, '99999903.json'), JSON.stringify({ v: 1, account: 'Work', at: 1, pid: process.ppid }))
     pockets.list(root, o)
-    check('an ended chat\'s pocket and record are removed', !fs.existsSync(path.join(dir, '99999902')) && !fs.existsSync(path.join(dir, '99999902.json')))
+    check('an ended chat\'s pocket and record are removed', !fs.existsSync(path.join(dir, '99999902')) && !fs.existsSync(path.join(dir, '99999902.json')) && !place.exists(path.join(dir, '99999902')))
     check('a link in .pockets is removed as a link: what it points at is untouched', !fs.existsSync(path.join(dir, '99999901')) && fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8') === 'keep')
     check('anything not named by digits is left alone', fs.existsSync(path.join(dir, 'notapocket', 'x')))
     check('a pocket whose record names a live process is kept', fs.existsSync(path.join(dir, '99999903')))
@@ -177,8 +177,7 @@ async function main() {
     const p1 = await pockets.create(root, process.pid, 'Work', o)
     const p2 = await pockets.create(root, process.ppid, 'Work', o)
     note(root, process.pid, 'Work', p1); note(root, process.ppid, 'Work', p2)
-    const c1 = path.join(p1, '.credentials.json')
-    const j = readJson(c1); j.mcpOAuth = { m: 1 }; fs.writeFileSync(c1, JSON.stringify(j))
+    const j = place.read(p1); j.mcpOAuth = { m: 1 }; place.write(p1, j)
     fs.writeFileSync(path.join(HOME, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'other@example.com', accountUuid: 'u-other' } }))
     credstore.write(null, login('at-O', 'rt-O'))
     const rows = await pockets.keepFresh(root, o)
@@ -186,9 +185,9 @@ async function main() {
     check('past 60 % of its lifetime: renewed with its saved refresh token', calls.length === 1 && calls[0] === 'rt-W' && rows[0].renewed === true, JSON.stringify(rows))
     check('the new full login is written back to the store', saved.accessToken === 'at-new1' && saved.refreshToken === 'rt-new1')
     check('the new pass is in the cache and every pocket on the account', pockets.cachedPass(root, 'Work').accessToken === 'at-new1' &&
-      readJson(c1).claudeAiOauth.accessToken === 'at-new1' && readJson(path.join(p2, '.credentials.json')).claudeAiOauth.accessToken === 'at-new1')
-    check('and the refill kept the pocket\'s other sections, with no refresh token anywhere', readJson(c1).mcpOAuth.m === 1 && !hasRt(c1) &&
-      !hasRt(path.join(p2, '.credentials.json')) && !hasRt(pockets.passFile(root, 'Work')))
+      place.read(p1).claudeAiOauth.accessToken === 'at-new1' && place.read(p2).claudeAiOauth.accessToken === 'at-new1')
+    check('and the refill kept the pocket\'s other sections, with no refresh token anywhere', place.read(p1).mcpOAuth.m === 1 && !place.hasRt(p1) &&
+      !place.hasRt(p2) && !hasRt(pockets.passFile(root, 'Work')))
     const again = await pockets.keepFresh(root, o)
     check('a fresh pass is not renewed again', calls.length === 1 && !again[0].renewed)
 
@@ -218,7 +217,7 @@ async function main() {
     check('under 15 minutes left and no chat renewing: renewed under both of Claude Code\'s locks', done[0].renewed === true && seenLocks === true &&
       calls[calls.length - 1] === 'rt-A', JSON.stringify(done))
     check('the live login holds the new full login; the locks are let go', live.accessToken === 'at-A2' && live.refreshToken === 'rt-A2' && !fs.existsSync(lock) && !fs.existsSync(legacy))
-    check('and the active account\'s pocket has the new pass', readJson(path.join(pa, '.credentials.json')).claudeAiOauth.accessToken === 'at-A2' && !hasRt(path.join(pa, '.credentials.json')))
+    check('and the active account\'s pocket has the new pass', place.read(pa).claudeAiOauth.accessToken === 'at-A2' && !place.hasRt(pa))
     credstore.write(null, login('at-B', 'rt-B', 10 * 60e3, END_A))
     const before = calls.length
     const real = credstore.read
@@ -266,7 +265,7 @@ async function wrapperChecks() {
   const root = freshRoot()
   const ID = '33333333-cccc'
   const fake = path.join(HOME, 'fake-claude.js')
-  fs.writeFileSync(fake, "const fs=require('fs'),p=require('path');const s=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR||null;let cred=null;try{cred=JSON.parse(fs.readFileSync(p.join(s,'.credentials.json'),'utf8'))}catch{}" +
+  fs.writeFileSync(fake, "const fs=require('fs'),p=require('path');const s=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR||null;const cred=s?require(" + JSON.stringify(path.join(__dirname, 'login-place.js')) + ").read(s):null;" +
     "let notes=[];try{const d=process.env.FAKE_INUSE;notes=fs.readdirSync(d).map((n)=>JSON.parse(fs.readFileSync(d+'/'+n,'utf8')))}catch{}" +
     "let rec=null;try{rec=JSON.parse(fs.readFileSync(s+'.json','utf8'))}catch{}" +
     "process.stdout.write(JSON.stringify({store:s,cred,notes,rec,key:process.env.CLAUDE_CODE_OAUTH_TOKEN||null,args:process.argv.slice(2)}))")
@@ -274,7 +273,7 @@ async function wrapperChecks() {
   const env = Object.assign({}, process.env, { CLAUDESWITCHER_PINS: chatpins.wrapperFile(root), FAKE_INUSE: inuse, CLAUDE_CODE_OAUTH_TOKEN: 'sk-x', CLAUDE_SECURESTORAGE_CONFIG_DIR: 'asked' })
   const dirOf = (name) => path.join(root, 'pinning', name)
   fs.mkdirSync(dirOf('Home'), { recursive: true })
-  fs.writeFileSync(path.join(dirOf('Home'), '.credentials.json'), JSON.stringify(login('at-pinning', 'rt-pinning')))
+  place.write(dirOf('Home'), login('at-pinning', 'rt-pinning'))
   const passFileOf = (name) => pockets.passFile(root, name)
   let P = (x) => x
   const posixRoot = process.platform === 'win32' ? String(cp.spawnSync('sh', ['-c', 'pwd -P'], { cwd: root, encoding: 'utf8' }).stdout || '').trim() || root : root
@@ -353,7 +352,7 @@ async function wrapperChecks() {
     fs.mkdirSync(sec, { recursive: true })
     const script = (name, body) => { fs.writeFileSync(path.join(bin, name), '#!/bin/sh\n' + body + '\n'); fs.chmodSync(path.join(bin, name), 0o755) }
     script('uname', 'echo Darwin')
-    script('shasum', 'sha256sum')
+    if (process.platform !== 'darwin') script('shasum', 'sha256sum')
     script('security', [
       'S="$FAKE_SEC_DIR"',
       'printf "%s\\n" "$*" >> "$S/argv.log"',

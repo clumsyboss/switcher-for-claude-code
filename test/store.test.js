@@ -322,7 +322,7 @@ async function main() {
     store.ensureRoot(R, { platform: 'win32', user: 'alice', execFile: spy(R + ' PC\alice:(OI)(CI)(F)\n') })
     check('one already private is only looked at', calls.length === 1 && calls[0] === R, calls.join(' | '))
 
-    const H = path.join(ROOT, 'acl-home')
+    const H = path.join(fs.realpathSync(ROOT), 'acl-home')
     fs.mkdirSync(path.join(H, 'Documents'), { recursive: true })
     fs.writeFileSync(path.join(H, 'Documents', 'taxes.pdf'), 'x')
     const inherited = spy('X BUILTIN\\Users:(I)(OI)(CI)(M)\n')

@@ -26,6 +26,7 @@ async function part(name, fn) {
   console.log('-- ' + name + ' --')
   try { await fn() } catch (e) { check(name + ': ran to the end', false, (e && e.stack ? e.stack.split('\n').slice(0, 2).join(' ') : String(e))) }
 }
+const place = require('./login-place')
 const HOUR = 3600e3
 const DAY = 24 * HOUR
 let n = 0
@@ -52,11 +53,11 @@ function note(root, pid, name, pocket, sessionId, extra) {
 function makePocket(root, id, account, accessToken, follow, pid) {
   const p = pockets.pocketPath(root, id)
   fs.mkdirSync(p, { recursive: true })
-  fs.writeFileSync(path.join(p, '.credentials.json'), JSON.stringify({ claudeAiOauth: pockets.passOf(login(accessToken, 'never-here')) }))
+  place.write(p, { claudeAiOauth: pockets.passOf(login(accessToken, 'never-here')) })
   fs.writeFileSync(pockets.recordFile(root, id), JSON.stringify({ v: 1, account, at: Date.now(), ...(pid ? { pid } : {}), ...(follow ? { follow: true } : {}) }))
   return p
 }
-const heldIn = (p) => { const j = readJson(path.join(p, '.credentials.json')); return j && j.claudeAiOauth && j.claudeAiOauth.accessToken }
+const heldIn = (p) => { const j = place.read(p); return j && j.claudeAiOauth && j.claudeAiOauth.accessToken }
 const recOf = (root, id) => readJson(pockets.recordFile(root, id))
 
 async function main() {
@@ -105,7 +106,7 @@ async function main() {
     check('and then a move to the same account, follow the same: same', r4.reason === 'same')
     const r5 = await pockets.move(root, [id], 'Work', { ...o, follow: true })
     check('an unpin on the account it is pinned to: the record says follow', r5.ok && recOf(root, id).follow === true && recOf(root, id).account === 'Work')
-    check('no refresh token in the pocket', !hasRt(path.join(p, '.credentials.json')))
+    check('no refresh token in the pocket', !place.hasRt(p))
     const id2 = String(process.ppid)
     const p2 = makePocket(root, id2, 'Home', 'at-H', true)
     note(root, process.ppid, 'Home', p2, 'chat-2', { follow: true })
@@ -136,7 +137,7 @@ async function main() {
     check('a pinned pocket is never moved by it', heldIn(pinned) === 'at-W' && recOf(root, ids.pinned).account === 'Work' && !recOf(root, ids.pinned).follow)
     check('a following pocket already on the live account is left as it is', heldIn(here) === 'at-H-live' && !r.moved.includes(ids.here))
     check('the pocket of an ended chat is not filled', heldIn(ended) === 'at-W')
-    check('no refresh token in any pocket, nor in the cache', ![away, here, pinned].some((p) => hasRt(path.join(p, '.credentials.json'))) && !hasRt(pockets.passFile(root, 'Home')))
+    check('no refresh token in any pocket, nor in the cache', ![away, here, pinned].some((p) => place.hasRt(p)) && !hasRt(pockets.passFile(root, 'Home')))
     const again = await pockets.followLive(root, o)
     check('run again: nothing to move', again.moved.length === 0 && again.failed.length === 0)
 
@@ -183,7 +184,7 @@ async function main() {
     const ms = Date.now() - t0
     check('all 40 moved', r.moved.length === 40 && ids.every((id) => heldIn(pockets.pocketPath(root, id)) === 'at-H-40' && recOf(root, id).follow === true), JSON.stringify({ moved: r.moved.length, failed: r.failed.length }))
     check('within 5 seconds (took ' + ms + ' ms)', ms < 5000)
-    check('no refresh token in any of them', !ids.some((id) => hasRt(path.join(pockets.pocketPath(root, id), '.credentials.json'))))
+    check('no refresh token in any of them', !ids.some((id) => place.hasRt(pockets.pocketPath(root, id))))
   })
 
   await part('keepFresh follows the live account', async () => {
@@ -203,7 +204,7 @@ async function main() {
     check('the round says what moved', !!rows.follow && rows.follow.moved.length === 1 && rows.follow.moved[0] === '99992002', JSON.stringify(rows.follow))
     check('a pinned pocket stays on its account', heldIn(pinned) === 'at-W' && recOf(root, '99992003').account === 'Work')
     check('the pocket of an ended chat is removed in the round', !fs.existsSync(ended) && !fs.existsSync(pockets.recordFile(root, '99992004')))
-    check('no refresh token in any pocket', ![onLive, away, pinned].some((p) => hasRt(path.join(p, '.credentials.json'))))
+    check('no refresh token in any pocket', ![onLive, away, pinned].some((p) => place.hasRt(p)))
   })
 
   await part('the wrappers\' list: the live line', async () => {
@@ -269,7 +270,7 @@ async function wrapperChecks() {
   const ID = '44444444-dddd'
   const PINNED = '55555555-eeee'
   const fake = path.join(HOME, 'fake-claude.js')
-  fs.writeFileSync(fake, "const fs=require('fs'),p=require('path');const s=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR||null;let cred=null;try{cred=JSON.parse(fs.readFileSync(p.join(s,'.credentials.json'),'utf8'))}catch{}" +
+  fs.writeFileSync(fake, "const fs=require('fs'),p=require('path');const s=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR||null;const cred=s?require(" + JSON.stringify(path.join(__dirname, 'login-place.js')) + ").read(s):null;" +
     "let notes=[];try{const d=process.env.FAKE_INUSE;notes=fs.readdirSync(d).map((n)=>JSON.parse(fs.readFileSync(d+'/'+n,'utf8')))}catch{}" +
     "let rec=null;try{rec=JSON.parse(fs.readFileSync(s+'.json','utf8'))}catch{}" +
     "process.stdout.write(JSON.stringify({store:s,cred,notes,rec,key:process.env.CLAUDE_CODE_OAUTH_TOKEN||null,cfg:process.env.CLAUDE_CONFIG_DIR||null,args:process.argv.slice(2)}))")
@@ -278,7 +279,7 @@ async function wrapperChecks() {
   for (const k of ['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CONFIG_DIR']) delete base[k]
   const passFileOf = (name) => pockets.passFile(root, name)
   fs.mkdirSync(path.join(root, 'pinning', 'Home'), { recursive: true })
-  fs.writeFileSync(path.join(root, 'pinning', 'Home', '.credentials.json'), JSON.stringify(login('at-pinning', 'rt-pinning')))
+  place.write(path.join(root, 'pinning', 'Home'), login('at-pinning', 'rt-pinning'))
   fs.writeFileSync(path.join(root, 'pinning', 'Home.settings.json'), '{"remoteControl":true}')
   fs.mkdirSync(pockets.passesDir(root), { recursive: true })
   fs.writeFileSync(passFileOf('Home'), JSON.stringify({ claudeAiOauth: pockets.passOf(login('at-live', 'rt-live')) }))

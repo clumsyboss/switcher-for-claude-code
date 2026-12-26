@@ -22,6 +22,7 @@ function check(what, ok, extra) {
 async function step(what, fn) {
   try { const r = await fn(); check(what, r === true, r === true ? '' : String(r)) } catch (e) { check(what, false, 'threw: ' + ((e && e.message) || e)) }
 }
+const place = require('./login-place')
 const HOUR = 3600e3
 const DAY = 24 * HOUR
 const WIN = { platform: 'win32', env: {} }
@@ -255,7 +256,7 @@ async function main() {
     const A = login('at-A', 'rt-A')
     saveMain(r, 'A', A)
     credstore.write(null, A)
-    setTime(credstore.filePath(null), Date.now() - 10 * 60e3)
+    place.setChangedAt(null, Date.now() - 10 * 60e3)
     const pk = pocket(r, 4335, 'A', login('at-L', 'rt-L'))
     const t = Date.now() - 20000
     setTime(path.join(pk, '.credentials.json'), t)

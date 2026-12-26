@@ -80,7 +80,7 @@ async function main() {
     const t = new Date(); fs.utimesSync(f, t, t)
     const t2 = new Date(Date.now() - 5000); fs.utimesSync(f, t2, t2)
     check('touched meanwhile (its heartbeat ran): still not taken', locks.tryAcquire(ROOT, 's', stale) === null)
-    const t3 = new Date(Date.now() - 5000); fs.utimesSync(f, t3, t3)
+    const t3 = new Date(Date.now() - 4000); fs.utimesSync(f, t3, t3)
     await sleep(1100)
     check('not touched for a heartbeat period seen from here: still not taken (mtime moved since the last look)', locks.tryAcquire(ROOT, 's', stale) === null)
     await sleep(1100)

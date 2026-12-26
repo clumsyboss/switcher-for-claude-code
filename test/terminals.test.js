@@ -95,10 +95,11 @@ check('the in-use note names the account, the chat, the pocket and that it is a 
 
 console.log('-- names and log lines --')
 {
+  const shop = process.platform === 'win32' ? 'C:\\code\\shop' : '/code/shop'
   const at = new Date(2026, 11, 12, 14, 5, 9)
-  check('the terminal name is Claude, the account label and the folder', terminals.terminalName('Work', 'C:\\code\\shop') === 'Claude · Work · shop' && terminals.terminalName('Work', '/home/x/shop/') === 'Claude · Work · shop')
+  check('the terminal name is Claude, the account label and the folder', terminals.terminalName('Work', shop) === 'Claude · Work · shop' && terminals.terminalName('Work', '/home/x/shop/') === 'Claude · Work · shop')
   check('without a folder the name has no folder part', terminals.terminalName('Work', null) === 'Claude · Work' && terminals.terminalName('Work', '') === 'Claude · Work')
-  check('the waiting title is Terminal, folder and the 24-hour local time it opened', terminals.pendingTitle('C:\\code\\shop', at) === 'Terminal · shop · 14:05' && terminals.pendingTitle('/a/b', new Date(2026, 0, 1, 9, 3)) === 'Terminal · b · 09:03')
+  check('the waiting title is Terminal, folder and the 24-hour local time it opened', terminals.pendingTitle(shop, at) === 'Terminal · shop · 14:05' && terminals.pendingTitle('/a/b', new Date(2026, 0, 1, 9, 3)) === 'Terminal · b · 09:03')
   check('the waiting title without a folder keeps the time', terminals.pendingTitle(null, at) === 'Terminal · 14:05')
   check('run times in words', terminals.runText(30e3) === 'less than a minute' && terminals.runText(12 * 60e3) === '12 min' && terminals.runText(72 * 60e3) === '1 h 12 min' && terminals.runText(180 * 60e3) === '3 h')
   check('the open line', terminals.chatLine({ title: 'Fix cart', event: 'opened', label: 'A', folder: '/x/shop' }) === 'terminal chat "Fix cart": opened as A in shop')

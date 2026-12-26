@@ -3615,11 +3615,9 @@ const WRAPPER_LOOK_MS = 5000
 const WRAPPER_RETRY_MS = 5 * 60 * 1000
 const WRAPPER_GONE_KEY = 'claudeswitcher.wrapperGoneTold'
 const PINS_PAUSED = 'Pins are paused on this computer.'
-const PINS_PAUSED_WHY = process.platform === 'win32'
-  ? 'Microsoft Defender flags the small program pins need, we believe by mistake, so the Switcher comes without it on Windows for now. ' +
-    'Chats start on the account in use. Your pins are kept, and return with a later update.'
-  : 'The small program pins need is missing or was blocked. Chats start on the account in use, and your pins are kept. ' +
-    'Update or reinstall the Switcher to bring it back.'
+const PINS_PAUSED_WHY = 'The small program pins need is missing or was blocked, most likely by your antivirus. ' +
+  'Chats start on the account in use, and your pins are kept. ' +
+  'To bring it back, update your antivirus, then reinstall the Switcher.'
 const WRAPPER_GONE_TEXT = PINS_PAUSED + ' ' + PINS_PAUSED_WHY
 let wrapperGone = false
 let wrapperMisses = 0
@@ -3654,16 +3652,24 @@ function sayWrapperGone() {
   notify('warn', WRAPPER_GONE_TEXT)
 }
 
+function settingIsOurs() {
+  const c = vscode.workspace.getConfiguration('claudeCode').get('claudeProcessWrapper')
+  return !!c && !!wrapperPath && chatPins.samePath(c, wrapperPath)
+}
+
 async function wrapperLook() {
   if (!wrapperPath) return
   if (!fs.existsSync(wrapperPath)) {
-    if (wrapperGone || ++wrapperMisses < 2) return
+    if (wrapperGone ? !settingIsOurs() : ++wrapperMisses < 2) return
     await syncPins()
     return
   }
   wrapperMisses = 0
   if (!wrapperGone) return
-  if (wrapperRefused() && wrapperChecked.reason !== 'missing' && Date.now() - wrapperChecked.at < WRAPPER_RETRY_MS) return
+  if (wrapperRefused() && wrapperChecked.reason !== 'missing' && Date.now() - wrapperChecked.at < WRAPPER_RETRY_MS) {
+    if (settingIsOurs()) await syncPins()
+    return
+  }
   wrapperChecked = null
   await wrapperWorks()
   if (wrapperUsable()) await syncPins()

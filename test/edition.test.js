@@ -95,8 +95,12 @@ console.log('\n-- the package\'s files --')
   try {
     const dir = build.stage(edition.MAIN, base, out)
     const there = (f) => fs.existsSync(path.join(dir, ...f.split('/')))
-    check('the Windows pin program is left out of the package', build.LEFT_OUT.includes('wrapper/claude-wrapper.exe') && !there('wrapper/claude-wrapper.exe'))
-    check('no other program is in it', !fs.readdirSync(dir, { recursive: true }).some((f) => /\.(exe|dll|com|scr)$/i.test(String(f))))
+    const programs = fs.readdirSync(dir, { recursive: true }).map((f) => String(f).split(path.sep).join('/')).filter((f) => /\.(exe|dll|com|scr)$/i.test(f))
+    check('the Windows pin program is in the package, unchanged, and no other program is', programs.join() === 'wrapper/claude-wrapper.exe' &&
+      fs.readFileSync(path.join(dir, 'wrapper', 'claude-wrapper.exe')).equals(fs.readFileSync(path.join(__dirname, '..', 'wrapper', 'claude-wrapper.exe'))), programs.join())
+    build.LEFT_OUT.push('wrapper/claude-wrapper.exe')
+    try { build.stage(edition.MAIN, base, out) } finally { build.LEFT_OUT.pop() }
+    check('and can be left out (LEFT_OUT)', !there('wrapper/claude-wrapper.exe') && there('wrapper/claude-wrapper.sh'))
     check('the rest is: the program\'s source, the macOS and Linux one, the extension', there('wrapper/claude-wrapper.cs') && there('wrapper/claude-wrapper.sh') &&
       there('extension.js') && there('lib/chatpins.js') && there('README.md') && there('CHANGELOG.md'))
   } finally { fs.rmSync(out, { recursive: true, force: true }) }

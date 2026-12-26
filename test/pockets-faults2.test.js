@@ -6,6 +6,7 @@ const path = require('path')
 const HOME = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rev2-faults-'))
 process.env.USERPROFILE = HOME
 process.env.HOME = HOME
+fs.mkdirSync(path.join(HOME, '.claude'))
 for (const k of ['CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDESWITCHER_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CONFIG_DIR', 'CLAUDESWITCHER_PINS']) delete process.env[k]
 
 const pockets = require('../lib/pockets')
@@ -39,9 +40,12 @@ function saveMain(root, name, creds, email) {
 function line(name) {
   fs.writeFileSync(path.join(HOME, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: name.toLowerCase() + '@example.com', accountUuid: 'u-' + name } }))
 }
+function liveIs(creds) { credstore.write(null, creds); profiles.liveCredentials(undefined, true) }
 const claudeJson = () => path.join(HOME, '.claude.json')
+const place = require('./login-place')
 function age(file, ms) { const t = (Date.now() - ms) / 1000; if (fs.existsSync(file)) fs.utimesSync(file, t, t) }
-function settled() { age(credstore.filePath(null), 60e3) }
+function ageLive(ms) { place.setChangedAt(null, Date.now() - ms) }
+function settled() { ageLive(60e3) }
 const storedRt = (root, name) => ((profiles.readPayload(root, name).credentials || {}).claudeAiOauth || {}).refreshToken
 const recoveries = (root) => { try { return fs.readdirSync(path.join(root, 'recovery')) } catch { return [] } }
 const passLineOf = (root, name) => { try { return fs.readFileSync(chatpins.wrapperFile(root), 'utf8').split('\n').find((x) => x.startsWith('pass\t' + name + '\t')) || null } catch { return null } }
@@ -61,7 +65,7 @@ async function main() {
       const endB = Date.now() + 200 * DAY
       saveMain(root, 'A', login('at-A', 'rt-A', 10 * 60e3, endA), 'a@example.com')
       saveMain(root, 'B', login('at-B', 'rt-B', 8 * HOUR, endB), 'b@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3, endA)); line('A')
+      liveIs(login('at-A', 'rt-A', 10 * 60e3, endA)); line('A')
       pockets.writePass(root, 'A', { ...o, pass: { accessToken: 'at-A', expiresAt: Date.now() + 10 * 60e3 } })
       transport.refresh = async () => {
         credstore.write = function (dir) { if (!dir) { const e = new Error('EBUSY: resource busy'); e.code = 'EBUSY'; throw e } return realWrite.apply(this, arguments) }
@@ -90,7 +94,7 @@ async function main() {
       const root = freshRoot()
       const end = Date.now() + 300 * DAY
       saveMain(root, 'A', login('at-A2', 'rt-A2', 8 * HOUR, end), 'a@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3, end)); line('A')
+      liveIs(login('at-A', 'rt-A', 10 * 60e3, end)); line('A')
       const c = profiles.capture(root, 'A')
       check('an older live login (ends sooner, another refresh token) leaves the saved one', storedRt(root, 'A') === 'rt-A2' && c.kept === true, 'A saved ' + storedRt(root, 'A'))
       check('who it is still follows the line', profiles.readMeta(root, 'A').email === 'a@example.com' && profiles.identityOf(profiles.readPayload(root, 'A')).oauthAccount.accountUuid === 'u-A')
@@ -109,7 +113,7 @@ async function main() {
       const endA = Date.now() + 300 * DAY
       saveMain(root, 'A', login('at-A', 'rt-A', 10 * 60e3, endA), 'a@example.com')
       saveMain(root, 'B', login('at-B', 'rt-B', 8 * HOUR, Date.now() + 200 * DAY), 'b@example.com')
-      credstore.write(null, login('at-A', 'rt-A', 10 * 60e3, endA)); line('A')
+      liveIs(login('at-A', 'rt-A', 10 * 60e3, endA)); line('A')
       pockets.writePass(root, 'A', { ...o, pass: { accessToken: 'at-A', expiresAt: Date.now() + 10 * 60e3 } })
       transport.refresh = async () => {
         credstore.write = function (dir) { if (!dir) { const e = new Error('EBUSY: resource busy'); e.code = 'EBUSY'; throw e } return realWrite.apply(this, arguments) }
@@ -135,7 +139,7 @@ async function main() {
       saveMain(root, 'X', login('at-X', 'rt-X', 8 * HOUR, Date.now() + 100 * DAY), 'x@example.com')
       saveMain(root, 'Y', login('at-Y', 'rt-Y', 8 * HOUR, Date.now() + 120 * DAY), 'y@example.com')
       const endZ = Date.now() + 365 * DAY
-      credstore.write(null, login('at-Z', 'rt-Z', 8 * HOUR, endZ)); line('Z')
+      liveIs(login('at-Z', 'rt-Z', 8 * HOUR, endZ)); line('Z')
       let snap = profiles.liveSnapshot()
       check('claudeLoginCheck\'s first look names no account (Z isn\'t saved)', profiles.findSameAccount(root, snap, null) === null)
       settled(); line('Y'); age(claudeJson(), 30e3)
@@ -146,7 +150,7 @@ async function main() {
       const verdict = profiles.lineNamesLive(root, snap, named, o)
       check('a live login no saved account holds is never taken as Y\'s from the line a pinned chat wrote (just now: looked at again)',
         named !== 'Y' || verdict === 'wait', 'findSameAccount names ' + named + ', the line ' + verdict)
-      age(credstore.filePath(null), 20e3)
+      ageLive(20e3)
       const later = profiles.lineNamesLive(root, snap, named, o)
       check('nor once the moment has passed', named !== 'Y' || later === 'no', 'the line ' + later)
       const name = (later === 'yes' || later === 'own') ? named : null
@@ -158,7 +162,7 @@ async function main() {
       check('Y\'s saved login stays Y\'s (rt-Y)', storedRt(root, 'Y') === 'rt-Y', 'Y saved ' + storedRt(root, 'Y'))
       const l = pockets._test.loginFor(root, 'Y', { active: null })
       check('Y\'s pockets would get Y\'s pass, not Z\'s', !l || pockets.passOf(l.creds).accessToken === 'at-Y', 'pass for Y: ' + (l && pockets.passOf(l.creds).accessToken))
-      credstore.write(null, login('at-Y5', 'rt-Y5', 8 * HOUR, Date.now() + 360 * DAY)); age(credstore.filePath(null), 2e3); line('Y')
+      credstore.write(null, login('at-Y5', 'rt-Y5', 8 * HOUR, Date.now() + 360 * DAY)); ageLive(2e3); line('Y')
       snap = profiles.liveSnapshot()
       check('a /login as Y (line written after the login, no chat of Y started since) is believed', profiles.lineNamesLive(root, snap, 'Y', o) === 'yes')
       const inuse = path.join(root, 'pinning', '.inuse')
@@ -174,13 +178,13 @@ async function main() {
       const endX = Date.now() + 100 * DAY
       saveMain(root, 'X', login('at-X', 'rt-X', 8 * HOUR, endX), 'x@example.com')
       saveMain(root, 'Y', login('at-Y', 'rt-Y', 8 * HOUR, Date.now() + 90 * DAY), 'y@example.com')
-      credstore.write(null, login('at-X', 'rt-X', 8 * HOUR, endX)); age(credstore.filePath(null), 4e3); line('Y')
+      liveIs(login('at-X', 'rt-X', 8 * HOUR, endX)); ageLive(4e3); line('Y')
       const snap = profiles.liveSnapshot()
       const named = profiles.findSameAccount(root, snap, null)
       check('the line names Y (as in the case seen)', named === 'Y', 'findSameAccount names ' + named)
       check('the live login is X\'s own saved login, so it is never believed as Y\'s sign-in', profiles.lineNamesLive(root, snap, 'Y', o) === 'no',
         'the line ' + profiles.lineNamesLive(root, snap, 'Y', o))
-      age(credstore.filePath(null), 40e3)
+      ageLive(40e3)
       check('nor at a later look', profiles.lineNamesLive(root, snap, 'Y', o) === 'no')
       check('X\'s own login is still "own" for X', profiles.lineNamesLive(root, snap, 'X', o) === 'own')
     }
@@ -190,7 +194,7 @@ async function main() {
       const root = freshRoot()
       transport.refresh = offline
       saveMain(root, 'W', login('at-W', 'rt-W', 8 * HOUR), 'w@example.com')
-      credstore.write(null, login('at-L', 'rt-L')); line('L')
+      liveIs(login('at-L', 'rt-L')); line('L')
       chatpins.set(root, '22222222-2222-2222-2222-222222222222', 'W')
       chatpins.writeWrapperFile(root, [], () => null)
       pockets.writePass(root, 'W', o)

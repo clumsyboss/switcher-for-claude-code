@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.3
+
+- **Pins are back on Windows.** Microsoft checked `claude-wrapper.exe`, the small program that pins need, and confirmed that it is not malware. The Switcher for Windows comes with it again. The pins you saved work again after this update; a pinned chat that is already open moves to its account when you reopen it.
+- If Microsoft Defender still removes the program, its definitions are out of date. In Windows Security, open **Virus & threat protection**, then **Protection updates**, and check for updates. Then reinstall the Switcher. Until then chats start on the account in use, and your pins are kept.
+
 ## 1.7.2
 
 - **Pins are paused on Windows for now.** Pinning a chat or a folder to its own account needs a small program of ours, `claude-wrapper.exe`. Since 26 December 2026 Microsoft Defender flags it as a virus (`Trojan:Win32/Yomal!rfn`) and removes it. We believe this is a mistake: the program's source is public (`wrapper/claude-wrapper.cs`), and building it again from that source gives the same program, apart from its build stamp. We have reported it to Microsoft. Until that is settled, the Switcher comes without this program on Windows, so pinned chats and folders start on the account in use. Your pins are kept, and work again once an update brings the program back.
