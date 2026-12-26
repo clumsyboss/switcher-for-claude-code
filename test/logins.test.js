@@ -25,6 +25,7 @@ const HOME = path.join(TMP, 'home')
 const ROOT = path.join(TMP, 'switcher')
 process.env.USERPROFILE = HOME
 process.env.HOME = HOME
+process.env.USER = 'someone'
 const OPTS = { home: HOME, env: { USER: 'someone' } }
 const X = { ...OPTS, verifyDelayMs: 0 }
 const P = profiles.paths(OPTS)
@@ -423,7 +424,8 @@ async function main() {
     let err = null
     try { await logins.exchange(ROOT, name, { ...X, crashAt: at }) } catch (e) { err = e }
     check(label + ': the crash happened, the journal is left', imp.ok && err && /simulated crash/.test(err.message) && fs.existsSync(logins._test.journalFile(ROOT, name)))
-    check(label + ': the journal is sealed, no token in it', !/RT-|AT-/.test(fs.readFileSync(logins._test.journalFile(ROOT, name), 'latin1')))
+    const sealed = fs.readFileSync(logins._test.journalFile(ROOT, name), 'latin1')
+    check(label + ': the journal is sealed, no token in it', ![A, B].some((c) => sealed.includes(c.claudeAiOauth.refreshToken) || sealed.includes(c.claudeAiOauth.accessToken)))
     if (between) between({ name, A, B })
     const rec = await logins.recover(ROOT, OPTS)
     const mine = rec.find((x) => x.name === name)
@@ -748,7 +750,7 @@ async function main() {
       try { await logins.mainToPinning(ROOT, name, { ...X, crashAt: at }) } catch (e) { e2 = e }
       const label = 'move cut off after "' + at + '"'
       check(label + ': the journal is left, sealed', e2 && /simulated crash/.test(e2.message) && fs.existsSync(logins._test.moveFile(ROOT, name)) &&
-        !/RT-|AT-/.test(fs.readFileSync(logins._test.moveFile(ROOT, name), 'latin1')))
+        !fs.readFileSync(logins._test.moveFile(ROOT, name), 'latin1').includes('T-MPC' + n))
       const rec = await logins.recover(ROOT, OPTS)
       const mine = rec.find((x) => x.name === name)
       check(label + ': recover says ' + expect, mine && mine.action === expect, JSON.stringify(rec))
