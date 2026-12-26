@@ -3675,6 +3675,7 @@ async function setUpWrapper() {
   } catch (e) { wrapperPath = null; log('chat pins: installing the wrapper: ' + (e && e.message)) }
   if (!wrapperPath) wrapperPath = chatPins.installedWrapper(root())
   wrapperChecked = null
+  wrapperChecking = null
   wrapperMisses = 0
   return syncPins()
 }
@@ -3730,17 +3731,19 @@ async function wrapperWorks() {
   if (wrapperChecked && wrapperChecked.path === wrapperPath) return wrapperChecked.ok
   if (wrapperChecking && wrapperChecking.path === wrapperPath) return wrapperChecking.p
   const p = wrapperPath
-  const run = (async () => {
+  const mine = { path: p, p: null }
+  wrapperChecking = mine
+  mine.p = (async () => {
     let r = null
     try { r = await healthLib.selfTest(p, { timeoutMs: 5000 }) } catch (e) { r = { ok: false, reason: (e && e.message) || 'error' } }
     if (r && r.ok && healthLib.tooOld(r.version)) r = { ok: false, reason: 'too old: ' + r.version }
     const ok = !!(r && r.ok)
+    if (wrapperChecking !== mine) return ok
     wrapperChecked = { path: p, ok, reason: (r && r.reason) || null, at: Date.now() }
     if (!ok) log('pockets: chats that aren\'t pinned don\'t get a login folder of their own: the Switcher\'s wrapper didn\'t pass its self-test (' + ((r && r.reason) || 'no answer') + ')')
     return ok
   })()
-  wrapperChecking = { path: p, p: run }
-  try { return await run } finally { if (wrapperChecking && wrapperChecking.p === run) wrapperChecking = null }
+  try { return await mine.p } finally { if (wrapperChecking === mine) wrapperChecking = null }
 }
 
 async function syncWrapper(any, pinned) {

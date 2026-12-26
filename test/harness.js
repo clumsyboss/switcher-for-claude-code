@@ -4117,6 +4117,7 @@ async function main() {
       let liveWhenLogged = null
       const realRecord = actLib.record
       actLib.record = (...a) => { liveWhenLogged = (store.getLiveLog(TEST_ROOT).slice(-1)[0] || {}).name; return realRecord(...a) }
+      fsx.sleepSync(5)
       t0 = Date.now()
       const t1 = Date.now()
       const res = await sw.switchAccount(TEST_ROOT, 'eve', {})
@@ -6705,6 +6706,23 @@ async function main() {
             ext._test.wrapperCheckReset()
             await ext._test.wrapperLook()
             check('one from 1.7.0 reads them, and is used', isOn() && !ext._test.wrapperGoneNow(), String(setTo()))
+            let slow = null
+            healthCheckLib.selfTest = () => new Promise((resolve) => { slow = resolve })
+            ext._test.wrapperCheckReset()
+            await ext._test.syncPins()
+            await waitFor(() => !!slow, 8000)
+            healthCheckLib.selfTest = async () => ({ ok: false, version: null, reason: 'error: EACCES' })
+            ext._test.wrapperCheckReset()
+            await ext._test.syncPins()
+            await waitFor(() => !setTo(), 8000)
+            slow({ ok: true, version: '1.11.2', reason: null })
+            await tick()
+            await ext._test.syncPins()
+            check('a late answer about the wrapper there before does not count', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
+            healthCheckLib.selfTest = async () => ({ ok: true, version: '1.11.2', reason: null })
+            ext._test.wrapperCheckReset()
+            await ext._test.wrapperLook()
+            check('(put back: the setting is on again)', isOn() && !ext._test.wrapperGoneNow(), String(setTo()))
           } finally { healthCheckLib.selfTest = testWas }
         } finally {
           chatPinsLib.installWrapper = installWas

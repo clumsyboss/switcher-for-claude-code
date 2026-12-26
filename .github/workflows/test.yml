@@ -25,4 +25,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # A fresh Windows machine can take over 30 seconds to start Windows PowerShell for the first time, which the
+      # Switcher's encryption uses: without this, the first test that saves a login can time out.
+      - name: Start Windows PowerShell once
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -NonInteractive -Command "Add-Type -AssemblyName System.Security; 'ready'"
       - run: npm test
