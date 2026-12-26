@@ -10,6 +10,18 @@ its limit, and pin a folder or a single chat to its own account.
 
 ## What's new
 
+**1.7.2**
+
+- **Pins are paused on Windows for now.** Microsoft Defender flags the small
+  program that pins need. We believe this is a mistake and have reported it to
+  Microsoft. Until it is settled, the Switcher comes without that program on
+  Windows: pinned chats and folders start on the account in use, and your pins
+  are kept for when it returns. If you already have 1.7.0 or 1.7.1 and your
+  antivirus left the program alone, your pins keep working. macOS and Linux are
+  not affected.
+- **Chats start even when an antivirus takes the program away.** Before, no chat
+  could start in VS Code until the program was back.
+
 **1.7.0**
 
 - **Pinned chats carry on at their limit.** A pinned chat that stops moves to
@@ -575,6 +587,8 @@ Typing `/login` in Claude Code works and is picked up:
   to move it to its own account or **Discard it**.
 
 ## Pins: a folder or a chat on its own account
+
+> **Windows:** pins are paused for now. See [What's new](#whats-new), 1.7.2.
 
 Pin a folder to an account and every chat in that folder runs as that account,
 in every window, while everything else keeps following the switcher. Pin a

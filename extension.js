@@ -3575,6 +3575,7 @@ async function pinFolder(preset) {
   }
 
   if (mode === 'unpin') return unpinFolder(here)
+  if (wrapperGone) { sayWrapperGone(); return }
 
   let target = here
   if (mode === 'other') {
@@ -3610,6 +3611,74 @@ async function pinFolder(preset) {
 let wrapperPath = null
 let foreignWrapperWarned = false
 
+const WRAPPER_LOOK_MS = 5000
+const WRAPPER_RETRY_MS = 5 * 60 * 1000
+const WRAPPER_GONE_KEY = 'claudeswitcher.wrapperGoneTold'
+const PINS_PAUSED = 'Pins are paused on this computer.'
+const PINS_PAUSED_WHY = process.platform === 'win32'
+  ? 'Microsoft Defender flags the small program pins need, we believe by mistake, so the Switcher comes without it on Windows for now. ' +
+    'Chats start on the account in use. Your pins are kept, and return with a later update.'
+  : 'The small program pins need is missing or was blocked. Chats start on the account in use, and your pins are kept. ' +
+    'Update or reinstall the Switcher to bring it back.'
+const WRAPPER_GONE_TEXT = PINS_PAUSED + ' ' + PINS_PAUSED_WHY
+let wrapperGone = false
+let wrapperMisses = 0
+let wrapperGoneTold = false
+let wrapperGoneSaidAt = 0
+
+function wrapperRefused() {
+  return !!(wrapperChecked && wrapperChecked.path === wrapperPath && !wrapperChecked.ok && /^(missing|error: |too old)/.test(wrapperChecked.reason || ''))
+}
+
+function wrapperUsable() {
+  return !!wrapperPath && fs.existsSync(wrapperPath) && !wrapperRefused()
+}
+
+function tellWrapperGone() {
+  if (wrapperGoneTold) return
+  wrapperGoneTold = true
+  const gs = extContext && extContext.globalState
+  if (gs && gs.get(WRAPPER_GONE_KEY) === (version || 'unknown')) return
+  if (gs) Promise.resolve(gs.update(WRAPPER_GONE_KEY, version || 'unknown')).catch(() => {})
+  sayWrapperGone()
+}
+
+function pinsPausedState() {
+  if (!wrapperGone) return null
+  try { if (!Object.keys(store.getPins(root())).length && !chatPins.read(root()).length) return null } catch { return null }
+  return { title: PINS_PAUSED, text: PINS_PAUSED_WHY }
+}
+
+function sayWrapperGone() {
+  wrapperGoneSaidAt = Date.now()
+  notify('warn', WRAPPER_GONE_TEXT)
+}
+
+async function wrapperLook() {
+  if (!wrapperPath) return
+  if (!fs.existsSync(wrapperPath)) {
+    if (wrapperGone || ++wrapperMisses < 2) return
+    await syncPins()
+    return
+  }
+  wrapperMisses = 0
+  if (!wrapperGone) return
+  if (wrapperRefused() && wrapperChecked.reason !== 'missing' && Date.now() - wrapperChecked.at < WRAPPER_RETRY_MS) return
+  wrapperChecked = null
+  await wrapperWorks()
+  if (wrapperUsable()) await syncPins()
+}
+
+async function setUpWrapper() {
+  try {
+    wrapperPath = chatPins.installWrapper(root(), extensionPath, undefined, { log: (m) => log('chat pins: ' + m) })
+  } catch (e) { wrapperPath = null; log('chat pins: installing the wrapper: ' + (e && e.message)) }
+  if (!wrapperPath) wrapperPath = chatPins.installedWrapper(root())
+  wrapperChecked = null
+  wrapperMisses = 0
+  return syncPins()
+}
+
 async function syncPins() {
   let count = 0
   let pinned = false
@@ -3622,6 +3691,7 @@ async function syncPins() {
       if (wrapperPath) recheck = true
     }
     count = chatPins.writeWrapperFile(root(), folders, (n) => loginsLib.wrapperLogin(root(), n), undefined, live)
+    if (count > 0 && wrapperPath && fs.existsSync(wrapperPath) && !(wrapperChecked && wrapperChecked.path === wrapperPath)) recheck = true
     pinned = count - (live && chatPins.liveOf(root()) === live ? 1 : 0) > 0
   } catch (e) { log('pins: writing the wrapper\'s list: ' + (e && e.message)) }
   if (recheck) wrapperWorks().then(() => syncPins(), () => {}).catch((e) => log('pins: ' + (e && e.message)))
@@ -3663,8 +3733,9 @@ async function wrapperWorks() {
   const run = (async () => {
     let r = null
     try { r = await healthLib.selfTest(p, { timeoutMs: 5000 }) } catch (e) { r = { ok: false, reason: (e && e.message) || 'error' } }
+    if (r && r.ok && healthLib.tooOld(r.version)) r = { ok: false, reason: 'too old: ' + r.version }
     const ok = !!(r && r.ok)
-    wrapperChecked = { path: p, ok, reason: (r && r.reason) || null }
+    wrapperChecked = { path: p, ok, reason: (r && r.reason) || null, at: Date.now() }
     if (!ok) log('pockets: chats that aren\'t pinned don\'t get a login folder of their own: the Switcher\'s wrapper didn\'t pass its self-test (' + ((r && r.reason) || 'no answer') + ')')
     return ok
   })()
@@ -3676,7 +3747,8 @@ async function syncWrapper(any, pinned) {
   if (!wrapperPath) { syncTerminalPath(false); return false }
   const cfg = vscode.workspace.getConfiguration('claudeCode')
   const current = cfg.get('claudeProcessWrapper')
-  const act = chatPins.wrapperAction(current, wrapperPath, any)
+  const usable = wrapperUsable()
+  const act = chatPins.wrapperAction(current, wrapperPath, any, usable)
   try {
     if (act === 'on') await cfg.update('claudeProcessWrapper', wrapperPath, vscode.ConfigurationTarget.Global)
     if (act === 'off') await cfg.update('claudeProcessWrapper', undefined, vscode.ConfigurationTarget.Global)
@@ -3686,6 +3758,17 @@ async function syncWrapper(any, pinned) {
     notify('warn', 'Pins need Claude Code\'s "Claude Process Wrapper" setting, which is already set to ' +
       'another program, so pinned chats and folders run as the window\'s account. Clear that setting to use pins.')
   }
+  if (!usable) {
+    if (!wrapperGone) log('chat pins: the wrapper is ' + (fs.existsSync(wrapperPath) ? 'not usable (' + ((wrapperChecked && wrapperChecked.reason) || 'no reason given') + ')' : 'gone from ' + fsx.tildeIn(wrapperPath)) +
+      (act === 'off' ? '; Claude Code\'s wrapper setting is taken away, so chats start without the Switcher until it is back' : ''))
+    const news = !wrapperGone
+    wrapperGone = true
+    if (news) postState()
+    syncTerminalPath(false)
+    if (act === 'off' || (any && pinned !== false)) tellWrapperGone()
+    return false
+  }
+  if (wrapperGone) { wrapperGone = false; wrapperGoneTold = false; log('chat pins: the wrapper is back'); postState() }
   syncTerminalPath(act === 'on' || (act === 'keep' && chatPins.samePath(current, wrapperPath)))
   return act !== 'foreign'
 }
@@ -5372,7 +5455,7 @@ async function checkAll() {
     const self = wrapperPath ? await healthLib.selfTest(wrapperPath, { timeoutMs: 5000 }) : { ok: false, version: null, reason: 'not installed' }
     const logins = loginPairs().map((l) => ({ name: l.name, main: l.main,
       pinning: l.pinning ? { expiresAt: l.pinning.expiresAt, dir: loginsLib.dirFor(root(), l.name) } : null, pass: passReady(l.name) }))
-    const rows = await healthLib.report({ root: root(), wrapperPath, logins, claudeVersion, selfTest: self, wrapperVersion: healthLib.WRAPPER_VERSION,
+    const rows = await healthLib.report({ root: root(), wrapperPath, logins, claudeVersion, selfTest: self, wrapperVersion: healthLib.WRAPPER_VERSION, wrapperMin: healthLib.WRAPPER_MIN,
       wrapperSetting: vscode.workspace.getConfiguration('claudeCode').get('claudeProcessWrapper') || null })
     items = rows.map((r) => {
       const acct = profilesLib.exists(root(), r.name) ? r.name : null
@@ -5384,7 +5467,7 @@ async function checkAll() {
       if (r.state !== 'ok' && acct && r.area === 'login') fix = { label: 'Sign in again', run: () => relogin(acct) }
       else if (r.state !== 'ok' && acct && (r.area === 'pinning' || r.area === 'pins')) {
         fix = { label: pinningOf(acct) ? 'Sign in again' : 'Add account for pinning', run: () => addPinning(acct) }
-      } else if (r.state !== 'ok' && r.area === 'wrapper') fix = { label: 'Set it up again', run: () => syncPins() }
+      } else if (r.state !== 'ok' && r.area === 'wrapper' && (r.name === 'Claude Code setting' || chatPins.carriesWrapper(extensionPath))) fix = { label: 'Set it up again', run: () => setUpWrapper() }
       fixes.push(fix)
       return { label, status: r.state, detail: r.text, fix: fix ? fix.label : null }
     })
@@ -5424,6 +5507,7 @@ function agoText(ms) {
 async function pinChat(preset) {
   await ensureGlobalMode()
   const folder = firstFolder()
+  if (wrapperGone) { sayWrapperGone(); return }
   if (!folder) { notify('info', 'Open a folder first: chats are pinned from the folder they belong to.'); return }
   const chats = folderChats(folder)
   if (!chats.length) { notify('info', 'No chats in "' + path.basename(folder) + '" yet. Start one, then pin it.'); return }
@@ -5538,7 +5622,9 @@ async function applyChatPin(id, name, title, o) {
       if (before) await chatPins.setAsync(root(), id, before.name, before.title)
       else await chatPins.removeAsync(root(), id)
     } catch (e) { log('chat pins: putting the pin back: ' + (e && e.message)) }
-    await syncPins(); refreshAll(); return { ok: false, state: 'failed' }
+    await syncPins(); refreshAll()
+    if (wrapperGone && Date.now() - wrapperGoneSaidAt > 10000) sayWrapperGone()
+    return { ok: false, state: 'failed' }
   }
   refreshAll()
   if (opt.reopen) return reopenWhenIdle(id, title, name, opt)
@@ -5642,13 +5728,15 @@ async function movePin(m) {
     }
     await syncPins()
     refreshAll()
+    if (wrapperGone) { notify('info', '"' + (pin.title || 'The chat') + '" is pinned to ' + labelOf(to) + ' once pins are back. ' + PINS_PAUSED); return }
     const r = await reopenWhenIdle(m.id, pin.title, to, { safe: true })
     if (r.state === 'needs-reopen') notify('info', pinUnsureText('"' + (pin.title || 'The chat') + '"', labelOf(to)))
     else if (r.state === 'pinned') notify('info', '"' + (pin.title || 'The chat') + '" is pinned to ' + labelOf(to) + ' now.')
   } else if (typeof m.folder === 'string' && store.getPin(root(), m.folder)) {
     store.setPin(root(), m.folder, to)
     repin()
-    notify('info', '"' + path.basename(m.folder) + '" is pinned to ' + labelOf(to) + ' now. New chats there run on it; chats already open move when you reopen them.')
+    if (wrapperGone) notify('info', '"' + path.basename(m.folder) + '" is pinned to ' + labelOf(to) + ' once pins are back. ' + PINS_PAUSED)
+    else notify('info', '"' + path.basename(m.folder) + '" is pinned to ' + labelOf(to) + ' now. New chats there run on it; chats already open move when you reopen them.')
   }
 }
 
@@ -5853,6 +5941,7 @@ async function handleRequest(req, here) {
     return { ok: true, state: 'reopened', text: chat + (current ? ' moved to ' : ' is pinned to ') + label + ' without restarting.' }
   }
   const r = await applyChatPin(id, name, title, { reopen: here, quiet: true, safe: true })
+  if (!r.ok && wrapperGone) return { ok: false, state: 'failed', text: 'Nothing was pinned. ' + WRAPPER_GONE_TEXT }
   if (!r.ok) return { ok: false, state: 'failed', text: 'Claude Code\'s "Claude Process Wrapper" setting couldn\'t be set (it may be set to another program), so nothing was pinned.' }
   if (openElsewhere && r.state === 'pinned') r.state = 'needs-reopen'
   notify('info', 'Pinned ' + chat + ' to ' + label + ' from another device.' + (r.state === 'waiting' ? ' It moves when this reply finishes.' : ''))
@@ -6454,6 +6543,7 @@ function pageState() {
     now: Date.now(),
     logUnseen: safeUnseen(),
     registryError: store.registryError(root()),
+    pinsPaused: pinsPausedState(),
     duplicates: profilesLib.duplicates(root()).map((g) => g.map(labelOf)),
     edition,
     version,
@@ -7407,10 +7497,10 @@ function activate(context) {
     else if (e.affectsConfiguration('extensions.autoUpdate')) refreshUpdateNotice()
   }))
 
-  try {
-    wrapperPath = chatPins.installWrapper(root(), extensionPath, undefined, { log: (m) => log('chat pins: ' + m) })
-    syncPins().catch((e) => log('pins: ' + (e && e.message)))
-  } catch (e) { log('chat pins: installing the wrapper: ' + (e && e.message)) }
+  setUpWrapper().catch((e) => log('pins: ' + (e && e.message)))
+  const wrapperTimer = setInterval(timed(() => { wrapperLook().catch((e) => log('chat pins: ' + (e && e.message))) }), WRAPPER_LOOK_MS)
+  if (wrapperTimer.unref) wrapperTimer.unref()
+  context.subscriptions.push({ dispose: () => clearInterval(wrapperTimer) })
 
   try { cleanupSigninDirs() } catch (e) { log('sign-in cleanup: ' + (e && e.message)) }
   startupLogins().then(() => { afterLoginChange(); writePinnedSettingsAll() }, (e) => log('logins: ' + (e && e.message)))
@@ -7541,7 +7631,7 @@ module.exports = {
     movePockets: (pockets, to, why) => movePockets(pockets, to, why), pocketList, syncTerminalChats,
     runningOn: () => runningOn(),
     claudeCacheMixed: () => claudeCacheMixed(), busyAccounts: () => busyAccounts(), switchAndContinue: (e, to) => switchAndContinue(e, to),
-    wrapperCheckReset: () => { wrapperChecked = null; wrapperChecking = null }, foreignWarnedReset: () => { foreignWrapperWarned = false },
+    wrapperCheckReset: () => { wrapperChecked = null; wrapperChecking = null }, wrapperLook, setUpWrapper, wrapperGoneNow: () => wrapperGone, foreignWarnedReset: () => { foreignWrapperWarned = false },
     setKeepAliveRun: (fn) => { keepAliveRun = fn },
     setTimedRounds: (on) => { timedRoundsOn = !!on },
     setHolderName: (fn) => { holderName = fn || ((file) => require('./lib/holders').nameNow(file)) },

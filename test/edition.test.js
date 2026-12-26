@@ -89,6 +89,19 @@ check('building does not mutate the source manifest',
   JSON.stringify(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'))) ===
     JSON.stringify(base))
 
+console.log('\n-- the package\'s files --')
+{
+  const out = fs.mkdtempSync(path.join(require('os').tmpdir(), 'stage-'))
+  try {
+    const dir = build.stage(edition.MAIN, base, out)
+    const there = (f) => fs.existsSync(path.join(dir, ...f.split('/')))
+    check('the Windows pin program is left out of the package', build.LEFT_OUT.includes('wrapper/claude-wrapper.exe') && !there('wrapper/claude-wrapper.exe'))
+    check('no other program is in it', !fs.readdirSync(dir, { recursive: true }).some((f) => /\.(exe|dll|com|scr)$/i.test(String(f))))
+    check('the rest is: the program\'s source, the macOS and Linux one, the extension', there('wrapper/claude-wrapper.cs') && there('wrapper/claude-wrapper.sh') &&
+      there('extension.js') && there('lib/chatpins.js') && there('README.md') && there('CHANGELOG.md'))
+  } finally { fs.rmSync(out, { recursive: true, force: true }) }
+}
+
 console.log('\n-- a feature added to experimental stays out of the release until promoted --')
 const trial = JSON.parse(JSON.stringify(base))
 trial.contributes.commands.push({ command: PREFIX + 'tryThis', title: 'Claude Accounts: Try This', category: 'Claude Accounts' })

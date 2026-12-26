@@ -91,6 +91,19 @@ const byState = (rows, area, name) => rows.find((r) => r.area === area && r.name
     /9\.0\.0/.test(byState(rows, 'wrapper', 'Self-test').text), byState(rows, 'wrapper', 'Self-test').text)
   rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: { ok: true, version: '1.9.0', reason: null }, wrapperVersion: '1.10.0', now: NOW })
   check('RF-5a: 1.9.0 is older than 1.10.0 (by number, not by text)', byState(rows, 'wrapper', 'Self-test').state === 'warn')
+  check('too old for this Switcher\'s pins: up to 1.10.9; from 1.11.0 on, and an unreadable version, no', health.tooOld('1.4.0') && health.tooOld('1.10.9') &&
+    !health.tooOld('1.11.0') && !health.tooOld('1.11.1') && !health.tooOld(health.WRAPPER_VERSION) && !health.tooOld('2.0.0') && !health.tooOld('odd') && !health.tooOld(null))
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: okTest, wrapperVersion: health.WRAPPER_VERSION, wrapperMin: health.WRAPPER_MIN, platform: 'win32', now: NOW })
+  check('a wrapper from before passes: bad with pins, and what happens to them', byState(rows, 'wrapper', 'Self-test').state === 'bad' &&
+    /older Switcher \(version 1\.4\.0/.test(byState(rows, 'wrapper', 'Self-test').text) && /active account/.test(byState(rows, 'wrapper', 'Self-test').text) &&
+    /coming Switcher update/.test(byState(rows, 'wrapper', 'Self-test').text), byState(rows, 'wrapper', 'Self-test').text)
+  rows = await health.report({ root, wrapperPath, wrapperSetting: wrapperPath, logins: accounts, pins, claudeVersion: null, selfTest: { ok: true, version: '1.11.1', reason: null }, wrapperVersion: '1.11.2', wrapperMin: health.WRAPPER_MIN, now: NOW })
+  check('one that only lacks the last fix still works: a warning', byState(rows, 'wrapper', 'Self-test').state === 'warn' && /works as it is/.test(byState(rows, 'wrapper', 'Self-test').text))
+  rows = await health.report({ root, wrapperPath: path.join(tmp, 'not-there.exe'), wrapperSetting: '', logins: accounts, pins, claudeVersion: null, platform: 'win32', now: NOW })
+  check('no wrapper on Windows: it comes back with an update, nobody is told to reinstall', byState(rows, 'wrapper', 'Installed').state === 'bad' &&
+    /coming Switcher update/.test(byState(rows, 'wrapper', 'Installed').text) && !/reinstall/.test(byState(rows, 'wrapper', 'Installed').text))
+  rows = await health.report({ root, wrapperPath: path.join(tmp, 'not-there.sh'), wrapperSetting: '', logins: accounts, pins, claudeVersion: null, platform: 'darwin', now: NOW })
+  check('no wrapper on macOS: reinstalling puts it back', /reinstalling the Switcher puts it back/.test(byState(rows, 'wrapper', 'Installed').text))
   check('an unknown Claude Code version is a warning', byState(rows, 'claude', 'Claude Code').state === 'warn')
   check('a pinned account on a good pinning login: ok, with its pin count', byState(rows, 'pins', 'Work').state === 'ok' && /^2 pins/.test(byState(rows, 'pins', 'Work').text))
   check('a pinning login ending within the hour: its pins fall back, bad', byState(rows, 'pins', 'Home').state === 'bad')

@@ -180,6 +180,7 @@ ext._test.setAsker(queueAsker)
 ext._test.setNoticesInPage(false)
 
 const chatPinsLib = require('../lib/chatpins.js')
+const healthCheckLib = require('../lib/health.js')
 const loginsLib = require('../lib/logins.js')
 const DAY = 86400000
 
@@ -213,6 +214,12 @@ function givePinning(name, email, uuid, rt, days) {
   credstore.write(dir, { claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3600e3, refreshTokenExpiresAt: expiresAt } })
   fs.writeFileSync(loginsLib.metaFile(TEST_ROOT, name), JSON.stringify({ v: 1, expiresAt, email, accountUuid: uuid }))
   return expiresAt
+}
+function dropPinning(name) {
+  const dir = loginsLib.dirFor(TEST_ROOT, name)
+  credstore.remove(dir)
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.rmSync(loginsLib.metaFile(TEST_ROOT, name), { force: true })
 }
 const daysOf = (t) => Math.round((t - Date.now()) / DAY * 10) / 10
 
@@ -281,12 +288,17 @@ function setLiveChangedAt(ms) {
   const t = new Date(ms)
   fs.utimesSync(credstore.filePath(null), t, t)
 }
+function writeLive(obj, opts) {
+  const r = credstore.write(null, obj, opts)
+  profiles.liveCredentials(undefined, true)
+  return r
+}
 const LIVE_CFG = path.join(FAKE_HOME, '.claude.json')
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'))
 
 function signInLive(email, uuid, rt, expiresInMs) {
   fs.mkdirSync(CLAUDE_DIR, { recursive: true })
-  credstore.write(null, {
+  writeLive({
     claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + expiresInMs },
   })
   const prev = fs.existsSync(LIVE_CFG) ? readJson(LIVE_CFG) : {}
@@ -2794,9 +2806,7 @@ async function main() {
         moveFresh()
       }
       for (const [n, had] of [[px, pinnedWas.x], [py, pinnedWas.y]]) {
-        if (had) continue
-        fs.rmSync(loginsLib.dirFor(TEST_ROOT, n), { recursive: true, force: true })
-        fs.rmSync(loginsLib.metaFile(TEST_ROOT, n), { force: true })
+        if (!had) dropPinning(n)
       }
       for (const [f, was] of cacheWas) { if (was) fs.writeFileSync(f, was); else fs.rmSync(f, { force: true }) }
       store.updateRegistry(TEST_ROOT, (reg) => { delete reg.autoContinuePinnedPick; delete reg.autoContinuePinnedOrder; delete reg.autoContinuePinnedOff })
@@ -2808,8 +2818,7 @@ async function main() {
     for (const c of chatsM) { chatPinsLib.remove(TEST_ROOT, c.sid); fs.rmSync(c.rec, { force: true }); fs.rmSync(c.file, { force: true }) }
     autoLib.updateState(TEST_ROOT, (st) => { for (const e of Object.values(st.stops)) if (chatsM.some((c) => c.sid === e.chat)) e.state = 'done' })
     store.setPin(TEST_ROOT, MFOLDER, null)
-    fs.rmSync(loginsLib.dirFor(TEST_ROOT, 'eve'), { recursive: true, force: true })
-    fs.rmSync(loginsLib.metaFile(TEST_ROOT, 'eve'), { force: true })
+    dropPinning('eve')
     await ext._test.syncPins()
     ext._test.setPinMoveWaitMs(null)
     store.setAutoContinue(TEST_ROOT, acWas)
@@ -3895,7 +3904,7 @@ async function main() {
       fresh.claudeAiOauth.refreshToken = 'RT-FRESH-SIGNIN'
       fresh.claudeAiOauth.accessToken = 'AT-FRESH-SIGNIN'
       fresh.claudeAiOauth.refreshTokenExpiresAt = Date.now() + 30 * 86400e3 + 12345
-      credstore.write(null, fresh)
+      writeLive(fresh)
       pinnedChatStarts()
       ext._test.refreshContext()
       check('a real sign-in to a login no account holds is still seen, as before',
@@ -3912,7 +3921,7 @@ async function main() {
       pinnedChatStarts()
       settled()
       check('and its line is never put back', profiles.putBackIdentity(TEST_ROOT) === null && lineWho() === eveId.accountUuid)
-      credstore.write(null, credsWas)
+      writeLive(credsWas)
       fs.writeFileSync(cfgFile, cfgWas)
       ext._test.refreshContext()
     }
@@ -5707,7 +5716,8 @@ async function main() {
     const DANA_PIN = loginsLib.dirFor(TEST_ROOT, 'dana')
     const chatLogin = (dir, email, uuid, rt, days) => {
       nextKeychainSecond()
-      credstore.write(dir, { claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3600e3, refreshTokenExpiresAt: Date.now() + days * DAY } })
+      const login = { claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3600e3, refreshTokenExpiresAt: Date.now() + days * DAY } }
+      if (dir) credstore.write(dir, login); else writeLive(login)
       const cfg = readJson(LIVE_CFG)
       cfg.oauthAccount = { emailAddress: email, accountUuid: uuid, organizationName: 'Acme' }
       fs.writeFileSync(LIVE_CFG, JSON.stringify(cfg))
@@ -5975,7 +5985,7 @@ async function main() {
       const savedBefore = profiles.readMeta(TEST_ROOT, 'dana').loginExpiresAt
       before = messages.length
       nextKeychainSecond()
-      credstore.write(null, { claudeAiOauth: { ...liveNow, accessToken: 'AT-DL2r', refreshToken: 'RT-DL2r', refreshTokenExpiresAt: liveNow.refreshTokenExpiresAt + 37 } })
+      writeLive({ claudeAiOauth: { ...liveNow, accessToken: 'AT-DL2r', refreshToken: 'RT-DL2r', refreshTokenExpiresAt: liveNow.refreshTokenExpiresAt + 37 } })
       await ext._test.loginChangeTick()
       check('Claude Code renewing the main login (end date 37 ms later) is not a /login: no notice, nothing saved over',
         !messages.slice(before).some((m) => /^(INFO|WARN):/.test(m)) && profiles.readMeta(TEST_ROOT, 'dana').loginExpiresAt === savedBefore, messages.slice(before).join(' / '))
@@ -6013,7 +6023,7 @@ async function main() {
       before = messages.length
       nextKeychainSecond()
       const zNow = credstore.read(null).claudeAiOauth
-      credstore.write(null, { claudeAiOauth: { ...zNow, accessToken: 'AT-Z2', refreshToken: 'RT-Z2', refreshTokenExpiresAt: zNow.refreshTokenExpiresAt + 37 } })
+      writeLive({ claudeAiOauth: { ...zNow, accessToken: 'AT-Z2', refreshToken: 'RT-Z2', refreshTokenExpiresAt: zNow.refreshTokenExpiresAt + 37 } })
       await ext._test.loginChangeTick()
       check('an unsaved live login renewed after a pinned chat wrote work\'s account: not saved as work\'s (looked at again a moment later)',
         workRt() === workWas && !messages.slice(before).some((m) => /^INFO: Claude Code signed in/.test(m)), workRt() + ' / ' + diag() + ' / ' + messages.slice(before).join(' / '))
@@ -6023,7 +6033,7 @@ async function main() {
         messages.slice(before).some((m) => pinnedChatLog.test(m)), workRt() + ' / ' + diag() + ' / ' + messages.slice(before).join(' / '))
       fs.rmSync(note, { force: true })
       nextKeychainSecond()
-      credstore.write(null, liveWas)
+      writeLive(liveWas)
       fs.writeFileSync(LIVE_CFG, JSON.stringify(cfgWas))
       await ext._test.loginChangeTick()
     }
@@ -6093,7 +6103,7 @@ async function main() {
       const r2 = await renewWork('RT-WPr3', 13)
       {
         const p = profiles.readPayload(TEST_ROOT, 'work')
-        credstore.write(null, p.credentials)
+        writeLive(p.credentials)
         const cfg = readJson(LIVE_CFG)
         Object.assign(cfg, p.identity)
         fs.writeFileSync(LIVE_CFG, JSON.stringify(cfg))
@@ -6178,8 +6188,7 @@ async function main() {
         ((loginsLib.foreignOf(TEST_ROOT, 'work') || {}).oauthAccount || {}).accountUuid === 'uuid-b' &&
         messages.slice(before).some((m) => /^WARN: A chat pinned to .* signed in as bree@example\.com/.test(m)), messages.slice(before).join(' / '))
       check('and the active account is put back in ~/.claude.json', liveUuid() === 'uuid-d')
-      fs.rmSync(WORK_PIN, { recursive: true, force: true })
-      fs.rmSync(loginsLib.metaFile(TEST_ROOT, 'work'), { force: true })
+      dropPinning('work')
       await ext._test.loginChangeTick()
 
       const workLabel = (ext._test.pageState().accounts.find((a) => a.name === 'work') || {}).label
@@ -6240,8 +6249,7 @@ async function main() {
         lw.length === 1 && KEEP.test(lw[0]) && !USE.test(lw[0]), lw.join(' / '))
       lw = await leftover(Date.now() + 30 * DAY, Date.now() - 1000, Date.now() - 10 * DAY, DANA)
       check('a leftover hold of a real sign-in as the active account still asks the old question', lw.length === 1 && USE.test(lw[0]), lw.join(' / '))
-      fs.rmSync(WORK_PIN, { recursive: true, force: true })
-      fs.rmSync(loginsLib.metaFile(TEST_ROOT, 'work'), { force: true })
+      dropPinning('work')
       profiles.remove(TEST_ROOT, 'bree')
       fs.rmSync(breeDir, { recursive: true, force: true })
       await ext._test.loginChangeTick()
@@ -6269,7 +6277,7 @@ async function main() {
     const mine = ['mp-a', 'mp-b', 'mp-c', 'mp-d']
     const saveLive = (name, email, uuid, rt, days) => {
       nextKeychainSecond()
-      credstore.write(null, { claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3600e3, refreshTokenExpiresAt: Date.now() + days * DAY } })
+      writeLive({ claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3600e3, refreshTokenExpiresAt: Date.now() + days * DAY } })
       const prev = fs.existsSync(LIVE_CFG) ? readJson(LIVE_CFG) : {}
       fs.writeFileSync(LIVE_CFG, JSON.stringify({ ...prev, oauthAccount: { emailAddress: email, organizationName: 'Acme', accountUuid: uuid } }))
       profiles.capture(TEST_ROOT, name)
@@ -6344,7 +6352,7 @@ async function main() {
 
       before = messages.length
       nextKeychainSecond()
-      credstore.write(null, { claudeAiOauth: { ...slotWas.claudeAiOauth, accessToken: 'AT-MBF', refreshToken: 'RT-MBF', expiresAt: slotWas.claudeAiOauth.expiresAt + 60e3,
+      writeLive({ claudeAiOauth: { ...slotWas.claudeAiOauth, accessToken: 'AT-MBF', refreshToken: 'RT-MBF', expiresAt: slotWas.claudeAiOauth.expiresAt + 60e3,
         refreshTokenExpiresAt: slotWas.claudeAiOauth.refreshTokenExpiresAt + 60e3 } })
       await ext._test.loginChangeTick()
       check('Demo B: a fresh sign-in a minute after the moved login\'s is not taken for it: the slot left alone, the new login live, no notice',
@@ -6352,13 +6360,13 @@ async function main() {
         wroteOver(before).length === 0, String(savedRt('mp-b')) + ' / ' + messages.slice(before).join(' / '))
       profiles.updateCredentials(TEST_ROOT, 'mp-b', liveB)
       nextKeychainSecond()
-      credstore.write(null, liveB)
+      writeLive(liveB)
       await ext._test.loginChangeTick()
 
       const renewedA = { claudeAiOauth: { ...slotWas.claudeAiOauth, accessToken: 'AT-MAW', refreshToken: 'RT-MAW', expiresAt: slotWas.claudeAiOauth.expiresAt + 3600e3 } }
       before = messages.length
       nextKeychainSecond()
-      credstore.write(null, renewedA)
+      writeLive(renewedA)
       await ext._test.loginChangeTick()
       const told = wroteOver(before)
       check('Demo A: nothing moved (the slot keeps its copy, the renewed one stays live)', pinRt('mp-a') === 'RT-MA' && readLive().claudeAiOauth.refreshToken === 'RT-MAW' &&
@@ -6371,7 +6379,7 @@ async function main() {
         toldBtn.m.includes('choose ' + toldBtn.b[0] + ','), JSON.stringify(toldBtn))
       before = messages.length
       nextKeychainSecond()
-      credstore.write(null, { claudeAiOauth: { ...renewedA.claudeAiOauth, accessToken: 'AT-MAW2', refreshToken: 'RT-MAW2' } })
+      writeLive({ claudeAiOauth: { ...renewedA.claudeAiOauth, accessToken: 'AT-MAW2', refreshToken: 'RT-MAW2' } })
       await ext._test.loginChangeTick()
       check('Demo A: renewed again, or another window: nothing more done or said', pinRt('mp-a') === 'RT-MA' && savedRt('mp-b') === 'RT-MB' &&
         savedRt('mp-a') === null && wroteOver(before).length === 0)
@@ -6381,7 +6389,7 @@ async function main() {
         const mbMeta = profiles.readMeta(TEST_ROOT, 'mp-b')
         profiles.writeMeta(TEST_ROOT, 'mp-b', { ...mbMeta, loginExpiresAt: slotWas.claudeAiOauth.refreshTokenExpiresAt - 86400e3 })
         nextKeychainSecond()
-        credstore.write(null, { claudeAiOauth: { ...renewedA.claudeAiOauth, accessToken: 'AT-MAW3', refreshToken: 'RT-MAW3', expiresAt: renewedA.claudeAiOauth.expiresAt + 7200e3 } })
+        writeLive({ claudeAiOauth: { ...renewedA.claudeAiOauth, accessToken: 'AT-MAW3', refreshToken: 'RT-MAW3', expiresAt: renewedA.claudeAiOauth.expiresAt + 7200e3 } })
         before = messages.length
         await ext._test.loginChangeTick()
         check('M-A: mp-a signed in again for pinning, then renewed live again: still saved as neither account\'s main login, nothing more said',
@@ -6390,14 +6398,14 @@ async function main() {
         profiles.writeMeta(TEST_ROOT, 'mp-b', mbMeta)
       }
       nextKeychainSecond()
-      credstore.write(null, slotWas)
+      writeLive(slotWas)
       fs.writeFileSync(LIVE_CFG, JSON.stringify({ ...readJson(LIVE_CFG), oauthAccount: { emailAddress: 'alex@example.com', organizationName: 'Acme', accountUuid: 'uuid-ma' } }))
       await ext._test.loginChangeTick()
       check('its pinning login written back live under its own identity: not saved as its main login, nothing moved, told again once', savedRt('mp-a') === null &&
         profiles.pinningOnly(TEST_ROOT, 'mp-a') && pinRt('mp-a') === 'RT-MA' && readLive().claudeAiOauth.refreshToken === 'RT-MA' && wroteOver(before).length === 1,
       messages.slice(before).join(' / '))
       nextKeychainSecond()
-      credstore.write(null, renewedA)
+      writeLive(renewedA)
       asB()
       await ext._test.loginChangeTick()
 
@@ -6483,7 +6491,7 @@ async function main() {
       q.warn.length = 0
       for (const n of mine) { profiles.remove(TEST_ROOT, n); try { await loginsLib.remove(TEST_ROOT, n) } catch {  } }
       nextKeychainSecond()
-      if (liveWas) credstore.write(null, liveWas)
+      if (liveWas) writeLive(liveWas)
       if (cfgWas !== null) fs.writeFileSync(LIVE_CFG, cfgWas)
       await ext._test.loginChangeTick()
       ext._test.refreshAll()
@@ -6527,7 +6535,7 @@ async function main() {
     }
     const saveLiveF = (name, email, uuid, rt, days) => {
       nextKeychainSecond()
-      credstore.write(null, { claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3 * HOUR, refreshTokenExpiresAt: Date.now() + days * DAY } })
+      writeLive({ claudeAiOauth: { accessToken: 'AT-' + rt, refreshToken: rt, expiresAt: Date.now() + 3 * HOUR, refreshTokenExpiresAt: Date.now() + days * DAY } })
       const prev = fs.existsSync(LIVE_CFG) ? readJson(LIVE_CFG) : {}
       fs.writeFileSync(LIVE_CFG, JSON.stringify({ ...prev, oauthAccount: { emailAddress: email, organizationName: 'Acme', accountUuid: uuid } }))
       profiles.capture(TEST_ROOT, name)
@@ -6568,6 +6576,7 @@ async function main() {
       await ext._test.loginChangeTick()
       check('(set up: fl-b is the active account, both have a pass)', profiles.activeProfile(TEST_ROOT) === 'fl-b' && ext._test.pinningWorks('fl-a') && ext._test.pinningWorks('fl-b'))
 
+      await waitFor(() => wrapperList().split(/\r?\n/).includes('live\tfl-b'), 15000)
       await ext._test.syncPins()
       {
         const lines = wrapperList().split(/\r?\n/).filter(Boolean)
@@ -6587,7 +6596,7 @@ async function main() {
         const mcpLine = (l) => l.includes('run on the shared login, not in a login folder of their own') && l.includes('sign-ins to 2 MCP servers')
         try {
           nextKeychainSecond()
-          credstore.write(null, { ...liveNow, mcpOAuth: { 'srv-a|1': { serverName: 'srv-a', accessToken: 'MCP-AT-1' }, 'srv-b|2': { serverName: 'srv-b', accessToken: 'MCP-AT-2' } } })
+          writeLive({ ...liveNow, mcpOAuth: { 'srv-a|1': { serverName: 'srv-a', accessToken: 'MCP-AT-1' }, 'srv-b|2': { serverName: 'srv-b', accessToken: 'MCP-AT-2' } } })
           await ext._test.loginChangeTick()
           await ext._test.syncPins()
           await ext._test.syncPins()
@@ -6598,7 +6607,7 @@ async function main() {
             !outSince(before).some((l) => l.includes('MCP-AT')), outSince(before).filter((l) => l.includes('MCP')).join(' | '))
         } finally {
           nextKeychainSecond()
-          credstore.write(null, liveNow)
+          writeLive(liveNow)
         }
         await ext._test.loginChangeTick()
         await ext._test.syncPins()
@@ -6624,6 +6633,85 @@ async function main() {
         const noLiveYet = !wrapperList().split(/\r?\n/).includes('live\tfl-b')
         await waitFor(() => wrapperList().split(/\r?\n/).includes('live\tfl-b'), 5000)
         check('a wrapper that passes it: no live line added before it has answered, then the live line again', noLiveYet && wrapperList().split(/\r?\n/).includes('live\tfl-b'))
+      }
+
+      {
+        const wp = path.join(TEST_ROOT, 'bin', chatPinsLib.wrapperName())
+        const aside = wp + '.aside'
+        const PIN = 'f1a00000-1111-4222-8333-9444555500fe'
+        const setTo = () => settings.claudeCode.claudeProcessWrapper
+        const isOn = () => !!setTo() && chatPinsLib.samePath(setTo(), wp)
+        const goneSaid = (m) => m.startsWith('WARN: Pins are paused on this computer')
+        const installWas = chatPinsLib.installWrapper
+        chatPinsLib.set(TEST_ROOT, PIN, 'fl-a', 'A kept pin')
+        try {
+          await ext._test.syncPins()
+          check('(set up: the wrapper setting is on, with a pin)', isOn() && !ext._test.wrapperGoneNow())
+          let before = messages.length
+          fs.renameSync(wp, aside)
+          try {
+            await ext._test.wrapperLook()
+            check('the wrapper gone for one look (an update moves it aside for a moment): nothing changes', isOn())
+            await ext._test.wrapperLook()
+            check('gone for two: Claude Code\'s wrapper setting is taken away, so chats start', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
+            check('the pin is kept', chatPinsLib.read(TEST_ROOT).some((p) => p.id === PIN && p.name === 'fl-a'))
+            const paused = ext._test.pageState().pinsPaused
+            check('the page says pins are paused', !!paused && /^Pins are paused/.test(paused.title) && /Your pins are kept|your pins are kept/.test(paused.text), JSON.stringify(paused))
+            check('terminals: claude typed there no longer goes through the Switcher', !envColl.get('PATH'), JSON.stringify([...envColl.vars.keys()]))
+            await ext._test.wrapperLook()
+            await ext._test.syncPins()
+            check('it is said once, and the setting stays away', messages.slice(before).filter(goneSaid).length === 1 && !setTo(), messages.slice(before).join(' || '))
+            settings.claudeCode.claudeProcessWrapper = 'C:\\tools\\their-wrapper.exe'
+            await ext._test.syncPins()
+            check('someone else\'s wrapper setting is still never touched', setTo() === 'C:\\tools\\their-wrapper.exe')
+            settings.claudeCode.claudeProcessWrapper = undefined
+          } finally { fs.renameSync(aside, wp) }
+          await ext._test.wrapperLook()
+          check('the wrapper back: the setting is on again, by itself', isOn() && !ext._test.wrapperGoneNow(), String(setTo()))
+          check('and the page no longer says pins are paused', ext._test.pageState().pinsPaused === null)
+
+          fs.renameSync(wp, aside)
+          try {
+            chatPinsLib.installWrapper = () => { throw new Error('UNKNOWN: unknown error, open') }
+            await ext._test.setUpWrapper()
+            check('a window that can\'t install the wrapper takes a setting left on it away', !setTo(), String(setTo()))
+          } finally { chatPinsLib.installWrapper = installWas; fs.renameSync(aside, wp) }
+          await ext._test.setUpWrapper()
+          check('installed again: the setting is on again', isOn(), String(setTo()))
+
+          fs.renameSync(wp, aside)
+          try {
+            fs.writeFileSync(wp, 'not a program', { mode: 0o644 })
+            ext._test.wrapperCheckReset()
+            await ext._test.syncPins()
+            await waitFor(() => !setTo(), 8000)
+            check('a wrapper the system refuses to start: the setting is taken away too', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
+            await ext._test.wrapperLook()
+            check('and stays away while it is refused', !setTo())
+          } finally { fs.rmSync(wp, { force: true }); fs.renameSync(aside, wp) }
+          ext._test.wrapperCheckReset()
+          await ext._test.wrapperLook()
+          check('and it is on again once the system starts it', isOn(), String(setTo()))
+
+          const testWas = healthCheckLib.selfTest
+          try {
+            healthCheckLib.selfTest = async () => ({ ok: true, version: '1.4.0', reason: null })
+            ext._test.wrapperCheckReset()
+            await ext._test.syncPins()
+            await waitFor(() => !setTo(), 8000)
+            check('a wrapper left by Switcher 1.6 is not used: the setting is taken away', !setTo() && ext._test.wrapperGoneNow(), String(setTo()))
+            check('its pins are kept too', chatPinsLib.read(TEST_ROOT).some((p) => p.id === PIN && p.name === 'fl-a'))
+            healthCheckLib.selfTest = async () => ({ ok: true, version: '1.11.1', reason: null })
+            ext._test.wrapperCheckReset()
+            await ext._test.wrapperLook()
+            check('one from 1.7.0 reads them, and is used', isOn() && !ext._test.wrapperGoneNow(), String(setTo()))
+          } finally { healthCheckLib.selfTest = testWas }
+        } finally {
+          chatPinsLib.installWrapper = installWas
+          chatPinsLib.remove(TEST_ROOT, PIN)
+          await ext._test.syncPins()
+          await waitFor(() => wrapperList().split(/\r?\n/).includes('live\tfl-b'), 5000)
+        }
       }
 
       {
@@ -7023,7 +7111,7 @@ async function main() {
         try { await loginsLib.remove(TEST_ROOT, n) } catch {  }
       }
       nextKeychainSecond()
-      if (liveWas) credstore.write(null, liveWas)
+      if (liveWas) writeLive(liveWas)
       if (cfgWas !== null) fs.writeFileSync(LIVE_CFG, cfgWas)
       settings.claudeCode.claudeProcessWrapper = wrapperWas
       vscode.workspace.workspaceFolders = foldersWas

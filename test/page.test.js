@@ -443,8 +443,8 @@ check('one builder, noticeEl, draws every notice', !!noticeFn && (js.match(/func
 check('no notice is built by hand: nothing makes an element with the class banner, note, alert, wait-strip or the old text and button classes',
   !/h\('div', \{ class: '(?:banner|note(?!-stack)|alert|wait-strip|note-text|note-actions|banner-actions)\b/.test(js))
 check('the corner notices, the sign-in alert, the Reopen now strip, every notice at the top of the page, While you were away and the phone pop-up\'s two notices all call it',
-  (js.match(/noticeEl\(\{/g) || []).length === 15 && /noticeEl\(\{[^\n]*cls: 'note'/.test(js) && /noticeEl\(\{ tone: 'bad', cls: 'float alert'/.test(js) &&
-  /noticeEl\(\{ cls: 'inline wait-strip'/.test(js) && (js.match(/cls: 'banner/g) || []).length === 8)
+  (js.match(/noticeEl\(\{/g) || []).length === 16 && /noticeEl\(\{[^\n]*cls: 'note'/.test(js) && /noticeEl\(\{ tone: 'bad', cls: 'float alert'/.test(js) &&
+  /noticeEl\(\{ cls: 'inline wait-strip'/.test(js) && (js.match(/cls: 'banner/g) || []).length === 9)
 const stackFn = (js.match(/function usageNotes\(a\) \{[\s\S]*?\n  \}\n/) || [''])[0]
 check('the sign-in alert is a strip in the usage strips stack (last, nearest the toggles, no X); the Reopen now strip stays inline',
   !!stackFn && stackFn.indexOf("cls: 'float alert'") > 0 && !/float alert[^\n]*onClose/.test(stackFn) && /showX \? strip\('u-extra'[\s\S]*,\n\s+signIn\)/.test(stackFn) &&

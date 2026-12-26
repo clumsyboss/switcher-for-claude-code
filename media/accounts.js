@@ -1675,6 +1675,10 @@
           h('div', { class: 'muted', text: s.live.email + ' · Save it so you can come back to it any time.' })],
         buttons: [{ label: 'Save it', fk: 'banner:save', onclick: () => send('saveCurrent') }] }))
     }
+    if (s.pinsPaused) {
+      out.push(noticeEl({ tone: 'warn', cls: 'banner', icon: 'pin',
+        body: [h('strong', { text: s.pinsPaused.title }), h('div', { class: 'muted', text: s.pinsPaused.text })] }))
+    }
     if (s.window && s.window.pinnedTo) {
       out.push(noticeEl({ cls: 'banner', icon: 'pin',
         body: h('strong', null, h('span', { class: 'nw-hide', text: 'This folder is pinned to ' }), h('span', { class: 'nw-only', text: 'Pinned to ' }), s.window.pinnedLabel),

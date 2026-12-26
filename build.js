@@ -10,6 +10,8 @@ const PREFIX = 'claudeswitcher.'
 
 const PAYLOAD = ['extension.js', 'lib', 'ui', 'media', 'wrapper', 'scripts/uninstall.js', 'README.md', 'CHANGELOG.md', 'LICENSE']
 
+const LEFT_OUT = ['wrapper/claude-wrapper.exe']
+
 function read(file) { return JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8')) }
 
 function manifestFor(name, base) {
@@ -54,15 +56,16 @@ function manifestFor(name, base) {
   return out
 }
 
-function stage(name, base) {
-  const dir = path.join(DIST, name)
+function stage(name, base, dist) {
+  const dir = path.join(dist || DIST, name)
   fs.rmSync(dir, { recursive: true, force: true })
   fs.mkdirSync(dir, { recursive: true })
 
   for (const item of PAYLOAD) {
     const src = path.join(ROOT, item)
     if (!fs.existsSync(src)) continue
-    fs.cpSync(src, path.join(dir, item), { recursive: true })
+    fs.cpSync(src, path.join(dir, item), { recursive: true,
+      filter: (from) => !LEFT_OUT.includes(path.relative(ROOT, from).split(path.sep).join('/')) })
   }
   fs.writeFileSync(path.join(dir, 'package.json'),
     JSON.stringify(manifestFor(name, base), null, 2) + '\n')
@@ -107,4 +110,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { manifestFor, stage }
+module.exports = { manifestFor, stage, LEFT_OUT }

@@ -131,6 +131,11 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
   check('no pins and nothing set: leave it', pins.wrapperAction('', ours, false) === 'keep')
   check('someone else\'s wrapper is never replaced', pins.wrapperAction('C:\\tools\\mine.exe', ours, true) === 'foreign' && pins.wrapperAction('/x/mine', ours, false) === 'foreign')
 
+  check('our wrapper gone or refused: the setting goes even with pins, or Claude Code starts no chat', pins.wrapperAction(ours, ours, true, false) === 'off')
+  check('and it isn\'t turned on while gone; someone else\'s stays', pins.wrapperAction(undefined, ours, true, false) === 'keep' &&
+    pins.wrapperAction('C:\\tools\\mine.exe', ours, true, false) === 'foreign')
+  check('there and working: as before', pins.wrapperAction(undefined, ours, true, true) === 'on' && pins.wrapperAction(ours, ours, true, true) === 'keep')
+
   console.log('-- the chat id in Claude Code\'s arguments --')
   check('--resume=<id> in one piece (how the extension passes it)', pins.sessionIdOf(['claude', '--output-format=stream-json', '--resume=' + ID]) === ID)
   check('--session-id=<id>', pins.sessionIdOf(['claude', '--session-id=' + ID]) === ID)
@@ -195,6 +200,16 @@ const KEY_H = 'sk-ant-oat01-' + 'H'.repeat(40)
   const installed = pins.installWrapper(root, ext, 'linux')
   check('copied into the switcher\'s own folder, where its path never changes', installed === path.join(root, 'bin', 'claude-wrapper.sh') && fs.existsSync(installed))
   check('a platform it has no wrapper for: none', pins.installWrapper(root, ext, 'win32') === null)
+  {
+    const r3 = path.join(tmp, 'taken-root')
+    const e3 = path.join(tmp, 'taken-ext')
+    fs.mkdirSync(path.join(r3, 'bin'), { recursive: true }); fs.mkdirSync(path.join(e3, 'wrapper'), { recursive: true })
+    check('the extension\'s copy gone and none installed: none', pins.installWrapper(r3, e3, 'linux') === null)
+    check('and the extension is known not to carry one', !pins.carriesWrapper(e3, 'linux') && !pins.carriesWrapper(null, 'linux') && pins.carriesWrapper(path.join(__dirname, '..'), 'linux'))
+    fs.writeFileSync(pins.installedWrapper(r3, 'linux'), 'installed before')
+    check('the extension\'s copy gone: the installed one stays in use', pins.installWrapper(r3, e3, 'linux') === pins.installedWrapper(r3, 'linux') &&
+      fs.readFileSync(pins.installedWrapper(r3, 'linux'), 'utf8') === 'installed before')
+  }
   {
     const r2 = path.join(tmp, 'busy-root')
     fs.mkdirSync(path.join(r2, 'bin'), { recursive: true })

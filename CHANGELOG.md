@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2
+
+- **Pins are paused on Windows for now.** Pinning a chat or a folder to its own account needs a small program of ours, `claude-wrapper.exe`. Since 26 December 2026 Microsoft Defender flags it as a virus (`Trojan:Win32/Yomal!rfn`) and removes it. We believe this is a mistake: the program's source is public (`wrapper/claude-wrapper.cs`), and building it again from that source gives the same program, apart from its build stamp. We have reported it to Microsoft. Until that is settled, the Switcher comes without this program on Windows, so pinned chats and folders start on the account in use. Your pins are kept, and work again once an update brings the program back.
+- **Chats start even when an antivirus takes the program away.** Claude Code's setting still named the missing program, so no chat could start in VS Code at all. The Switcher now notices within seconds, takes the setting away, tells you once, and puts it back when the program is back.
+- Already on 1.7.0 or 1.7.1 on Windows, and your antivirus left the program alone? Your pins keep working after this update.
+- Pins on macOS and Linux are not affected. Switching accounts, usage, automatic switching at limits and adding accounts work as before everywhere.
+
 ## 1.7.1
 
 - **Move labels are on.** 1.7.0 described them, but the store's build still had them switched off. Give accounts, pinned chats and pinned folders labels (the tag button on a card, or the label line under a pin): a pinned chat with labels moves only to accounts that share one, and an account with labels takes only chats that share one.
